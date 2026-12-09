@@ -1795,12 +1795,23 @@ const AppStore = {
     if (isBackendOnlineSession()) {
       const validPlan = proposedPlan
         .filter(item => /^tsk_[1-9]\d*$/.test(item.taskId))
-        .map(item => ({
-          taskId: item.taskId,
-          date: item.date,
-          startTime: String(item.startTime).slice(0, 5),
-          endTime: String(item.endTime).slice(0, 5)
-        }));
+        .map(item => {
+          const startTime = String(item.startTime).slice(0, 5);
+          const endTime = String(item.endTime).slice(0, 5);
+          const [sh, sm] = startTime.split(':').map(Number);
+          const [eh, em] = endTime.split(':').map(Number);
+          const computedMinutes = (eh * 60 + em) - (sh * 60 + sm);
+          const durationMinutes = Number(item.durationMinutes) > 0
+            ? Math.round(Number(item.durationMinutes))
+            : computedMinutes;
+          return {
+            taskId: item.taskId,
+            date: item.date,
+            startTime,
+            endTime,
+            durationMinutes
+          };
+        });
 
       if (validPlan.length > 0) {
         ApiService.applyAutoSchedule(

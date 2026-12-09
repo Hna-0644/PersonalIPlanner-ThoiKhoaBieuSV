@@ -755,6 +755,14 @@
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
+    const marketplaceGrid = document.getElementById('marketplaceGridContainer');
+    if (marketplaceGrid) {
+      marketplaceGrid.addEventListener('click', (event) => {
+        const copyBtn = event.target.closest('button[data-contact]');
+        if (!copyBtn) return;
+        copyContactInfo(copyBtn.dataset.contact || '');
+      });
+    }
     marketItemsData = readLocalStore(MARKET_STORAGE_KEY, DEFAULT_MARKET_ITEMS);
     await loadMarketplaceItems();
   });
@@ -884,7 +892,7 @@
                 <i class="bi bi-telephone-outbound-fill text-primary me-1"></i>
                 <strong class="text-dark">${escapeHtml(item.contactInfo)}</strong>
               </div>
-              <button class="btn btn-sm btn-link p-0 text-decoration-none flex-shrink-0" onclick="copyContactInfo('${escapeHtml(item.contactInfo)}')" title="Sao chép liên hệ">
+              <button class="btn btn-sm btn-link p-0 text-decoration-none flex-shrink-0 js-copy-contact" type="button" data-contact="${escapeHtml(item.contactInfo)}" title="Sao chép liên hệ">
                 <i class="bi bi-clipboard"></i> Copy
               </button>
             </div>

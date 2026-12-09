@@ -108,15 +108,21 @@ function createApp({ pool, config, redisClient }) {
 function createVercelApp() {
   const { createDatabase } = require('./config/database');
   const { createInMemoryPool } = require('./config/in-memory-pool');
+  const isProduction = process.env.NODE_ENV === 'production';
+
+  const rawJwtSecret = process.env.JWT_SECRET;
+  if (isProduction && (!rawJwtSecret || rawJwtSecret.length < 32)) {
+    throw new Error('JWT_SECRET must be set and contain at least 32 characters in production.');
+  }
 
   const config = {
-    NODE_ENV: process.env.NODE_ENV || 'production',
+    NODE_ENV: process.env.NODE_ENV || 'development',
     PORT: Number(process.env.PORT) || 5000,
     CORS_ORIGIN: process.env.CORS_ORIGIN || '',
     JWT_SECRET:
-      process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 32
-        ? process.env.JWT_SECRET
-        : 'personalplanner-vercel-production-jwt-secret-key-2026',
+      rawJwtSecret && rawJwtSecret.length >= 32
+        ? rawJwtSecret
+        : 'personalplanner-dev-only-jwt-secret-key-2026',
     JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
     DB_HOST: process.env.DB_HOST || '',
     DB_PORT: Number(process.env.DB_PORT) || 3306,
@@ -127,12 +133,18 @@ function createVercelApp() {
     GEMINI_API_KEY: process.env.GEMINI_API_KEY || ''
   };
 
+  if (isProduction && !String(config.DB_HOST).trim()) {
+    throw new Error('DB_HOST is required in production; in-memory database fallback is disabled.');
+  }
+
   const hasRemoteMysql = Boolean(
     config.DB_HOST &&
     !['127.0.0.1', 'localhost'].includes(String(config.DB_HOST).trim().toLowerCase())
   );
 
-  const pool = hasRemoteMysql ? createDatabase(config) : createInMemoryPool();
+  const pool = isProduction
+    ? createDatabase(config)
+    : (hasRemoteMysql ? createDatabase(config) : createInMemoryPool());
   const app = createApp({ pool, config, redisClient: null });
   app.createApp = createApp;
   return app;

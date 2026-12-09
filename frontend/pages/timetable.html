@@ -1020,15 +1020,15 @@
         document.getElementById('detailClassTitle').textContent = c.title;
         document.getElementById('detailClassBody').innerHTML = `
         <div class="mb-3">
-          <span class="badge font-monospace" style="background-color: ${c.color || '#0d7480'}">${c.code || 'Môn học'}</span>
+          <span class="badge font-monospace" style="background-color: ${escapeHtml(c.color || '#0d7480')}">${escapeHtml(c.code || 'Môn học')}</span>
           <span class="badge bg-secondary ms-1">${dayNames[c.dayOfWeek]}</span>
         </div>
         <div class="d-flex flex-column gap-2 small">
-          <div><i class="bi bi-clock me-2 text-primary"></i><strong>Thời gian:</strong> <span class="font-monospace">${c.startTime} - ${c.endTime}</span></div>
-          <div><i class="bi bi-geo-alt me-2 text-danger"></i><strong>Phòng học:</strong> ${c.room || 'Chưa cập nhật'}</div>
-          <div><i class="bi bi-person me-2 text-info"></i><strong>Giảng viên:</strong> ${c.lecturer || 'Chưa cập nhật'}</div>
+          <div><i class="bi bi-clock me-2 text-primary"></i><strong>Thời gian:</strong> <span class="font-monospace">${escapeHtml(c.startTime)} - ${escapeHtml(c.endTime)}</span></div>
+          <div><i class="bi bi-geo-alt me-2 text-danger"></i><strong>Phòng học:</strong> ${escapeHtml(c.room || 'Chưa cập nhật')}</div>
+          <div><i class="bi bi-person me-2 text-info"></i><strong>Giảng viên:</strong> ${escapeHtml(c.lecturer || 'Chưa cập nhật')}</div>
           ${c.notes ? `<div class="p-2 bg-light rounded mt-2"><i class="bi bi-sticky me-1 text-warning"></i>${escapeHtml(c.notes)}</div>` : ''}
-          ${c.warning ? `<div class="alert alert-danger py-2 mt-2 mb-0 small"><i class="bi bi-shield-alert me-1"></i>${c.warning}</div>` : ''}
+          ${c.warning ? `<div class="alert alert-danger py-2 mt-2 mb-0 small"><i class="bi bi-shield-alert me-1"></i>${escapeHtml(c.warning)}</div>` : ''}
         </div>
       `;
 
@@ -1062,7 +1062,7 @@
           <div><i class="bi bi-geo-alt me-2 text-danger"></i><strong>Nơi làm việc:</strong> ${escapeHtml(s.workplace || 'Chưa cập nhật')}</div>
           ${s.startDate || s.endDate ? `<div><i class="bi bi-calendar-range me-2 text-info"></i><strong>Khoảng thời gian:</strong> ${s.startDate || '...'} đến ${s.endDate || '...'}</div>` : ''}
           ${s.notes ? `<div class="p-2 bg-light rounded mt-2"><i class="bi bi-sticky me-1 text-warning"></i>${escapeHtml(s.notes)}</div>` : ''}
-          ${s.warning ? `<div class="alert alert-danger py-2 mt-2 mb-0 small"><i class="bi bi-shield-alert me-1"></i>${s.warning}</div>` : ''}
+          ${s.warning ? `<div class="alert alert-danger py-2 mt-2 mb-0 small"><i class="bi bi-shield-alert me-1"></i>${escapeHtml(s.warning)}</div>` : ''}
         </div>
       `;
 
@@ -1150,11 +1150,11 @@
         // Scheduled Task
         const task = props.data;
         Swal.fire({
-          title: task.title,
+          title: escapeHtml(task.title),
           html: `
           <div class="text-start">
-            <p><strong>Môn liên quan:</strong> ${task.subject || 'Tự học'}</p>
-            <p><strong>Thời gian học:</strong> ${task.start.replace('T', ' ')} đến ${task.end.split('T')[1]}</p>
+            <p><strong>Môn liên quan:</strong> ${escapeHtml(task.subject || 'Tự học')}</p>
+            <p><strong>Thời gian học:</strong> ${escapeHtml(String(task.start).replace('T', ' '))} đến ${escapeHtml(String(task.end).split('T')[1] || '')}</p>
             <p class="text-muted small">Nhiệm vụ này đã được tự động sắp xếp vào thời gian rảnh.</p>
           </div>
         `,
@@ -2170,7 +2170,7 @@ Thứ 7: IT3090 - Kỹ nghệ phần mềm ứng dụng | Tiết 10 - 12 (15:10-
           </td>
           <td>
             ${conflict.hasConflict ?
-            `<span class="badge bg-danger-subtle text-danger border border-danger-subtle small" title="Trùng với ${conflict.conflictingEvent.title}">
+            `<span class="badge bg-danger-subtle text-danger border border-danger-subtle small" title="Trùng với ${escapeHtml(conflict.conflictingEvent.title)}">
                 <i class="bi bi-exclamation-triangle-fill me-1"></i> Trùng lịch
                </span>` :
             `<span class="badge bg-success-subtle text-success border border-success-subtle small">
