@@ -1,4 +1,6 @@
+const { DateTime } = require('luxon');
 const { AppError } = require('../utils/app-error');
+const { DEFAULT_TIMEZONE } = require('../utils/timezone');
 
 const prompt = `
 Bạn là trợ lý trích xuất Thời khóa biểu sinh viên từ hình ảnh.
@@ -88,9 +90,9 @@ function convertPeriodToTimeRange(periodInput, university) {
  */
 function normalizeDayOfWeek(item) {
   if (item.date && /^\d{4}-\d{2}-\d{2}$/.test(String(item.date).trim())) {
-    const d = new Date(`${String(item.date).trim()}T00:00:00`);
-    if (!Number.isNaN(d.getTime())) {
-      return d.getDay();
+    const dt = DateTime.fromISO(String(item.date).trim(), { zone: DEFAULT_TIMEZONE });
+    if (dt.isValid) {
+      return dt.weekday % 7;
     }
   }
   if (item.day_of_week !== undefined && item.day_of_week !== null) {
@@ -167,11 +169,14 @@ function createAiVisionService({ config = {} }) {
     let base64Data = image;
 
     if (image.startsWith('data:')) {
-      const matches = image.match(/^data:([A-Za-z-+/]+);base64,(.+)$/);
-      if (matches && matches.length === 3) {
-        mimeType = matches[1];
-        base64Data = matches[2];
+      const matches = image.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/i);
+      if (!matches || matches.length !== 3) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Định dạng Data URL hình ảnh không hợp lệ.');
       }
+      mimeType = matches[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : matches[1].toLowerCase();
+      base64Data = matches[2].replace(/[\r\n]/g, '');
+    } else {
+      base64Data = String(image).trim().replace(/[\r\n]/g, '');
     }
 
     const apiKey = config.GEMINI_API_KEY || process.env.GEMINI_API_KEY;

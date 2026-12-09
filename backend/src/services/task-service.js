@@ -28,6 +28,10 @@ function createTaskService({ pool, redisClient } = {}) {
     prefix: 'tasks:list',
     ttlSeconds: TASKS_CACHE_TTL_SECONDS
   });
+  const scheduleEventsCache = createCacheManager(redisClient, {
+    prefix: 'schedule:events',
+    ttlSeconds: TASKS_CACHE_TTL_SECONDS
+  });
 
   async function list(userId) {
     const cachedTasks = await cache.get(userId);
@@ -71,9 +75,16 @@ function createTaskService({ pool, redisClient } = {}) {
     const assignments = fields.map(field => `${TASK_COLUMNS[field]} = ?`).join(', ');
     const values = fields.map(field => normalizeValue(field, input[field]));
 
+    const shouldInvalidateScheduleEvents =
+      (Object.hasOwn(input, 'title') && input.title !== existingRow.title) ||
+      (Object.hasOwn(input, 'subject') && (input.subject ?? null) !== (existingRow.subject ?? null));
+
     await updateTaskByIdAndUser(pool, taskId, userId, assignments, values);
     const row = await findTaskByIdAndUser(pool, taskId, userId);
     await cache.invalidate(userId);
+    if (shouldInvalidateScheduleEvents) {
+      await scheduleEventsCache.invalidate(userId);
+    }
     return mapTask(row);
   }
 
@@ -83,6 +94,7 @@ function createTaskService({ pool, redisClient } = {}) {
       throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy công việc.');
     }
     await cache.invalidate(userId);
+    await scheduleEventsCache.invalidate(userId);
     return { id: toPublicId('task', taskId), deleted: true };
   }
 

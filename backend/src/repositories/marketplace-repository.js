@@ -28,6 +28,17 @@ const FIELD_TO_COLUMN = {
   status: 'status'
 };
 
+function buildFulltextBooleanQuery(rawKeyword) {
+  const cleaned = String(rawKeyword || '').trim();
+  if (cleaned.length < 3) return null;
+  const tokens = cleaned
+    .split(/[^\p{L}\p{N}]+/u)
+    .map(token => token.trim())
+    .filter(token => token.length >= 3);
+  if (tokens.length === 0) return null;
+  return tokens.map(token => `+${token}*`).join(' ');
+}
+
 function createMarketplaceRepository({ pool }) {
   async function findItems(filters = {}) {
     const conditions = ['m.status = ?'];
@@ -49,9 +60,16 @@ function createMarketplaceRepository({ pool }) {
     }
 
     if (filters.q) {
-      conditions.push('(m.title LIKE ? OR m.subject_tag LIKE ?)');
-      const keyword = `%${filters.q}%`;
-      params.push(keyword, keyword);
+      const trimmedQ = String(filters.q).trim();
+      const ftQuery = buildFulltextBooleanQuery(trimmedQ);
+      if (ftQuery) {
+        conditions.push('MATCH(m.title, m.subject_tag) AGAINST (? IN BOOLEAN MODE)');
+        params.push(ftQuery);
+      } else if (trimmedQ) {
+        conditions.push('(m.title LIKE ? OR m.subject_tag LIKE ?)');
+        const keyword = `%${trimmedQ}%`;
+        params.push(keyword, keyword);
+      }
     }
 
     const page = Math.max(1, Number(filters.page || 1));

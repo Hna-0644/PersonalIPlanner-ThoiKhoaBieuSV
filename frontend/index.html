@@ -637,19 +637,68 @@
 
       showToast('Thành công', 'Đã thêm công việc mới vào kế hoạch!', 'success');
       renderDashboardData();
+      refreshWeeklyChart();
     });
+
+    let weeklyChartInstance = null;
+
+    function resolveLocalWeeklyChartData() {
+      if (window.AppStore && typeof AppStore.getWeeklyStatisticsSummary === 'function') {
+        const summary = AppStore.getWeeklyStatisticsSummary();
+        if (summary && summary.weekly) return summary.weekly;
+      }
+      return {
+        labels: ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'],
+        completedTasks: [0, 0, 0, 0, 0, 0, 0],
+        studyHours: [0, 0, 0, 0, 0, 0, 0]
+      };
+    }
+
+    function applyWeeklyChartPayload(weekly) {
+      if (!weeklyChartInstance || !weekly) return;
+      if (Array.isArray(weekly.labels) && weekly.labels.length === 7) {
+        weeklyChartInstance.data.labels = weekly.labels;
+      }
+      if (Array.isArray(weekly.completedTasks)) {
+        weeklyChartInstance.data.datasets[0].data = weekly.completedTasks;
+      }
+      if (Array.isArray(weekly.studyHours)) {
+        weeklyChartInstance.data.datasets[1].data = weekly.studyHours;
+      }
+      weeklyChartInstance.update();
+    }
+
+    async function refreshWeeklyChart() {
+      applyWeeklyChartPayload(resolveLocalWeeklyChartData());
+      if (
+        window.ApiService &&
+        ApiService.isAuthenticated() &&
+        (typeof ApiService.isMockMode !== 'function' || !ApiService.isMockMode()) &&
+        typeof ApiService.getStatisticsSummary === 'function'
+      ) {
+        try {
+          const remoteSummary = await ApiService.getStatisticsSummary({ silent: true });
+          if (remoteSummary && remoteSummary.weekly) {
+            applyWeeklyChartPayload(remoteSummary.weekly);
+          }
+        } catch {
+          // Giữ số liệu fallback từ AppStore khi offline
+        }
+      }
+    }
 
     // Init Chart.js
     function initWeeklyChart() {
+      const initialWeekly = resolveLocalWeeklyChartData();
       const ctx = document.getElementById('weeklyProgressChart').getContext('2d');
-      new Chart(ctx, {
+      weeklyChartInstance = new Chart(ctx, {
         type: 'line',
         data: {
-          labels: ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'],
+          labels: initialWeekly.labels,
           datasets: [
             {
               label: 'Nhiệm vụ hoàn thành',
-              data: [3, 4, 2, 5, 4, 6, 2],
+              data: initialWeekly.completedTasks,
               borderColor: '#0d7480',
               backgroundColor: 'rgba(13, 116, 128, 0.08)',
               fill: true,
@@ -659,7 +708,7 @@
             },
             {
               label: 'Giờ học & làm bài (giờ)',
-              data: [4.5, 6, 3.5, 7, 5, 4, 3],
+              data: initialWeekly.studyHours,
               borderColor: '#1f3038',
               backgroundColor: 'transparent',
               borderDash: [4, 4],
@@ -690,6 +739,11 @@
             }
           }
         }
+      });
+
+      refreshWeeklyChart();
+      window.addEventListener('pp:store-synced', () => {
+        refreshWeeklyChart();
       });
     }
   </script>

@@ -301,9 +301,14 @@
         : /\.docx?$/i.test(fileName)
           ? 'WORD'
           : 'PDF';
-    const createdAt = item.createdAt
-      ? new Date(item.createdAt).toLocaleDateString('vi-VN')
-      : 'Vừa đăng';
+    const currentUserId =
+      window.AppStore && typeof AppStore.getUser === 'function'
+        ? AppStore.getUser()?.id
+        : '';
+    const isOwner = Boolean(
+      item.canDelete ||
+      (currentUserId && item.uploaderId && String(currentUserId) === String(item.uploaderId))
+    );
 
     return `
       <div class="col-12 col-md-6 col-xl-4">
@@ -332,7 +337,7 @@
             <div class="text-truncate" title="${escapeHtml(fileName)}">
               <i class="bi ${isExternal ? 'bi-link-45deg' : 'bi-file-earmark me-1'}"></i>${escapeHtml(fileName)}
             </div>
-            <div class="mt-1">${escapeHtml(item.uploaderName)} · ${escapeHtml(createdAt)}</div>
+            <div class="mt-1">${escapeHtml(item.uploaderName)} · ${escapeHtml(item.createdAt ? new Date(item.createdAt).toLocaleDateString('vi-VN') : 'Vừa đăng')}</div>
             ${item.university ? `<div class="mt-1"><i class="bi bi-mortarboard me-1"></i>${escapeHtml(item.university)}</div>` : ''}
             ${item.academicYear ? `<div class="mt-1">Niên khóa ${escapeHtml(item.academicYear)}</div>` : ''}
           </div>
@@ -358,6 +363,11 @@
               <i class="bi ${item.isBookmarked ? 'bi-bookmark-check-fill' : 'bi-bookmark'} me-1"></i>
               ${item.isBookmarked ? 'Đã lưu' : 'Lưu vào Thư viện của tôi'}
             </button>
+            ${isOwner ? `<button class="btn btn-outline-danger btn-sm"
+              type="button" data-document-action="delete" data-document-id="${escapeHtml(item.id)}"
+              title="Xóa tài liệu của bạn">
+              <i class="bi bi-trash me-1"></i>Xóa
+            </button>` : ''}
           </div>
         </article>
       </div>
@@ -674,6 +684,10 @@
         await downloadDocumentFile(button, item.id, item.fileName);
         return;
       }
+      if (button.dataset.documentAction === 'delete') {
+        await deleteOwnedDocument(item, button);
+        return;
+      }
     }
 
     const card = event.target.closest('[data-document-card-id]');
@@ -724,6 +738,53 @@
     button.innerHTML = isBookmarked
       ? '<i class="bi bi-bookmark-check-fill me-1"></i>Đã lưu'
       : '<i class="bi bi-bookmark me-1"></i>Lưu vào Thư viện của tôi';
+  }
+
+  async function deleteOwnedDocument(item, button) {
+    let confirmed = true;
+    if (window.Swal && typeof window.Swal.fire === 'function') {
+      const dialog = await window.Swal.fire({
+        title: 'Xóa tài liệu này?',
+        text: `Tài liệu "${item.title}" sẽ bị xóa vĩnh viễn khỏi thư viện.`,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#dc2626',
+        cancelButtonColor: '#64748b',
+        confirmButtonText: 'Xóa tài liệu',
+        cancelButtonText: 'Hủy'
+      });
+      confirmed = Boolean(dialog && dialog.isConfirmed);
+    } else if (typeof window.confirm === 'function') {
+      confirmed = window.confirm(`Bạn có chắc muốn xóa tài liệu "${item.title}" không?`);
+    }
+    if (!confirmed) return;
+
+    if (button) button.disabled = true;
+    try {
+      await ApiService.deleteStudyDocument(item.id, { silent: true });
+      releasePdfDocument(item.id);
+      showToast('Đã xóa tài liệu', 'Tài liệu của bạn đã được xóa khỏi thư viện.', 'success');
+      try {
+        const filters = await ApiService.getStudyDocumentFilters({ silent: true });
+        documentSubjects = filters.subjects || [];
+        populateUniversityOptions(
+          filters.universities || [],
+          document.getElementById('studyDocumentUniversityFilter').value
+        );
+        populateAcademicYearOptions(
+          filters.academicYears || [],
+          document.getElementById('studyDocumentAcademicYearFilter').value
+        );
+        populateSubjectOptions();
+      } catch {
+        // Bỏ qua lỗi làm mới bộ lọc phụ
+      }
+      await loadDocuments();
+    } catch (error) {
+      showToast('Không thể xóa tài liệu', error.message || 'Vui lòng thử lại.', 'error');
+    } finally {
+      if (button && button.isConnected) button.disabled = false;
+    }
   }
 
   async function downloadDocumentFile(button, documentId, fileName) {

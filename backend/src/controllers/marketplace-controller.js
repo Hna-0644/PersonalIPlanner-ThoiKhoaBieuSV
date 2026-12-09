@@ -1,15 +1,31 @@
 const { asyncHandler } = require('../utils/async-handler');
 
+function sanitizeMarketplaceItemForViewer(item, isAuthenticated) {
+  if (!item || isAuthenticated) return item;
+  return {
+    ...item,
+    contactInfo: null
+  };
+}
+
 function createMarketplaceController(marketplaceService) {
   const listItems = asyncHandler(async (req, res) => {
+    const isAuthenticated = Boolean(req.user && req.user.id);
     const { data, cacheStatus } = await marketplaceService.listItems(req.query);
+    const responseData = data && Array.isArray(data.items)
+      ? {
+          ...data,
+          items: data.items.map(item => sanitizeMarketplaceItemForViewer(item, isAuthenticated))
+        }
+      : data;
     res.set('X-Cache', cacheStatus);
-    res.json({ data });
+    res.json({ data: responseData });
   });
 
   const getItemDetail = asyncHandler(async (req, res) => {
+    const isAuthenticated = Boolean(req.user && req.user.id);
     const data = await marketplaceService.getItemById(req.params.id);
-    res.json({ data });
+    res.json({ data: sanitizeMarketplaceItemForViewer(data, isAuthenticated) });
   });
 
   const listMyItems = asyncHandler(async (req, res) => {

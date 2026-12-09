@@ -830,3 +830,84 @@ test('AppStore.fetchCourseReviews and submitCourseReview succeed after user upda
     'Review from Trường Đại học Nguyễn Tất Thành must not appear under Đại học Quốc gia Hà Nội'
   );
 });
+
+test('AppStore rolls back optimistic writes on 400/409 server errors and chains in-flight tempId updates', async () => {
+  const apiErrors = [];
+  const requests = [];
+  let resolveCreateTask;
+  const createTaskGate = new Promise(resolve => {
+    resolveCreateTask = resolve;
+  });
+
+  const token = createMockJwt('usr_race_test_99');
+  const { store, sandbox } = setupFrontendEnvironment({
+    token,
+    fetchHandler: async (url, options = {}) => {
+      requests.push({ url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
+      if (url.endsWith('/classes') && options.method === 'POST') {
+        return {
+          ok: false,
+          status: 409,
+          async json() {
+            return { error: { code: 'CONFLICT', message: 'Trùng lịch học trên máy chủ.' } };
+          }
+        };
+      }
+      if (url.endsWith('/tasks') && options.method === 'POST') {
+        await createTaskGate;
+        return {
+          ok: true,
+          status: 201,
+          async json() {
+            return { data: { id: 'tsk_99', title: 'Initial task' } };
+          }
+        };
+      }
+      if (url.endsWith('/tasks/tsk_99') && options.method === 'PATCH') {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { data: { id: 'tsk_99', title: 'Updated while in-flight' } };
+          }
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { data: [] };
+        }
+      };
+    }
+  });
+
+  sandbox.window.UIStates.showApiError = (err, msg) => {
+    apiErrors.push({ status: err?.status, message: msg });
+  };
+
+  // 1) 409 rejection rolls back optimistic class and notifies UI
+  store.addClass({
+    title: 'Conflicting Class',
+    dayOfWeek: 2,
+    startTime: '08:00',
+    endTime: '10:00'
+  });
+  assert.equal(store.getClasses().length, 1);
+  await store.flushPendingWrites();
+  assert.equal(store.getClasses().length, 0, 'Failed optimistic class must be rolled back');
+  assert.equal(apiErrors.length, 1);
+  assert.equal(apiErrors[0].status, 409);
+
+  // 2) Updating a tempId while POST /tasks is still in-flight chains PATCH onto resolved tsk_99
+  const createdTask = store.addTask({ title: 'Initial task', estimatedHours: 1.5 });
+  store.updateTask(createdTask.id, { title: 'Updated while in-flight' });
+  resolveCreateTask();
+  await store.flushPendingWrites();
+
+  const patchReq = requests.find(r => r.method === 'PATCH' && r.url.endsWith('/tasks/tsk_99'));
+  assert.ok(patchReq, 'PATCH request must wait for in-flight POST and target canonical tsk_99');
+  assert.equal(patchReq.body.title, 'Updated while in-flight');
+  assert.equal(store.getTasks()[0].id, 'tsk_99');
+  assert.equal(store.getTasks()[0].title, 'Updated while in-flight');
+});

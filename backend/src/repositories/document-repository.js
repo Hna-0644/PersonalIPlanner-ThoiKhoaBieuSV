@@ -19,6 +19,23 @@ const DOCUMENT_SELECT_COLUMNS = `
   u.student_year AS uploader_student_year
 `;
 
+function normalizeNullableText(value) {
+  if (value === undefined || value === null) return null;
+  const trimmed = String(value).trim();
+  return trimmed || null;
+}
+
+function buildFulltextBooleanQuery(rawKeyword) {
+  const cleaned = String(rawKeyword || '').trim();
+  if (cleaned.length < 3) return null;
+  const tokens = cleaned
+    .split(/[^\p{L}\p{N}]+/u)
+    .map(token => token.trim())
+    .filter(token => token.length >= 3);
+  if (tokens.length === 0) return null;
+  return tokens.map(token => `+${token}*`).join(' ');
+}
+
 function createDocumentRepository({ pool }) {
   async function findDocuments(filters = {}, userId) {
     const conditions = [];
@@ -26,17 +43,18 @@ function createDocumentRepository({ pool }) {
 
     if (filters.subjectCode) {
       conditions.push('d.subject_code = ?');
-      values.push(filters.subjectCode);
+      values.push(String(filters.subjectCode).trim());
     }
 
     if (filters.university) {
-      conditions.push(`COALESCE(NULLIF(TRIM(d.university), ''), TRIM(u.university)) = ?`);
-      values.push(filters.university);
+      const normalizedUni = String(filters.university).trim();
+      conditions.push('(d.university = ? OR (d.university IS NULL AND u.university = ?))');
+      values.push(normalizedUni, normalizedUni);
     }
 
     if (filters.academicYear) {
       conditions.push('d.academic_year = ?');
-      values.push(filters.academicYear);
+      values.push(String(filters.academicYear).trim());
     }
 
     if (filters.studentYear) {
@@ -50,18 +68,25 @@ function createDocumentRepository({ pool }) {
     }
 
     if (filters.q) {
-      conditions.push(`(
-        d.title LIKE ? OR
-        d.description LIKE ? OR
-        d.subject_code LIKE ? OR
-        d.subject_name LIKE ? OR
-        d.original_name LIKE ? OR
-        d.university LIKE ? OR
-        d.academic_year LIKE ? OR
-        u.university LIKE ?
-      )`);
-      const keyword = `%${filters.q}%`;
-      values.push(keyword, keyword, keyword, keyword, keyword, keyword, keyword, keyword);
+      const trimmedQ = String(filters.q).trim();
+      const ftQuery = buildFulltextBooleanQuery(trimmedQ);
+      if (ftQuery) {
+        conditions.push('MATCH(d.title, d.description, d.subject_code, d.subject_name) AGAINST (? IN BOOLEAN MODE)');
+        values.push(ftQuery);
+      } else if (trimmedQ) {
+        conditions.push(`(
+          d.title LIKE ? OR
+          d.description LIKE ? OR
+          d.subject_code LIKE ? OR
+          d.subject_name LIKE ? OR
+          d.original_name LIKE ? OR
+          d.university LIKE ? OR
+          d.academic_year LIKE ? OR
+          u.university LIKE ?
+        )`);
+        const keyword = `%${trimmedQ}%`;
+        values.push(keyword, keyword, keyword, keyword, keyword, keyword, keyword, keyword);
+      }
     }
 
     if (filters.savedOnly) {
@@ -110,16 +135,22 @@ function createDocumentRepository({ pool }) {
 
   async function findDocumentFilters() {
     const [universityRows] = await pool.execute(
-      `SELECT DISTINCT COALESCE(NULLIF(TRIM(d.university), ''), TRIM(u.university)) AS university
-       FROM study_documents d
-       JOIN users u ON u.id = d.user_id
-       WHERE COALESCE(NULLIF(TRIM(d.university), ''), NULLIF(TRIM(u.university), '')) IS NOT NULL
+      `SELECT university FROM (
+         SELECT DISTINCT d.university AS university
+         FROM study_documents d
+         WHERE d.university IS NOT NULL AND d.university <> ''
+         UNION
+         SELECT DISTINCT u.university AS university
+         FROM study_documents d
+         JOIN users u ON u.id = d.user_id
+         WHERE d.university IS NULL AND u.university IS NOT NULL AND u.university <> ''
+       ) AS doc_universities
        ORDER BY university`
     );
     const [academicYearRows] = await pool.execute(
       `SELECT DISTINCT academic_year
        FROM study_documents
-       WHERE academic_year IS NOT NULL AND TRIM(academic_year) <> ''
+       WHERE academic_year IS NOT NULL AND academic_year <> ''
        ORDER BY academic_year DESC`
     );
     const [subjectRows] = await pool.execute(
@@ -145,12 +176,12 @@ function createDocumentRepository({ pool }) {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           userId,
-          input.university,
-          input.academicYear,
-          input.subjectCode,
-          input.subjectName,
-          input.title,
-          input.description || null,
+          normalizeNullableText(input.university),
+          normalizeNullableText(input.academicYear),
+          String(input.subjectCode || '').trim(),
+          String(input.subjectName || '').trim(),
+          String(input.title || '').trim(),
+          normalizeNullableText(input.description),
           input.category,
           file.originalName,
           file.storageName,
@@ -194,7 +225,15 @@ function createDocumentRepository({ pool }) {
     );
   }
 
-  return { findDocuments, findDocumentFilters, create, findById, setBookmark };
+  async function deleteByIdAndOwner(documentId, userId) {
+    const [result] = await pool.execute(
+      'DELETE FROM study_documents WHERE id = ? AND user_id = ?',
+      [documentId, userId]
+    );
+    return result.affectedRows > 0;
+  }
+
+  return { findDocuments, findDocumentFilters, create, findById, setBookmark, deleteByIdAndOwner };
 }
 
 async function withTransaction(pool, operation) {

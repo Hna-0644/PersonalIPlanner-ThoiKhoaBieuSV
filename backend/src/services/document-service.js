@@ -7,6 +7,8 @@ const { toIsoUtcString } = require('../utils/timezone');
 const { createDocumentRepository } = require('../repositories/document-repository');
 
 const MAX_DOCUMENT_SIZE_BYTES = 15 * 1024 * 1024;
+const DOCUMENT_FILTERS_CACHE_KEY = 'documents:filters:v1';
+const DOCUMENT_FILTERS_TTL_SECONDS = 300;
 const FILE_TYPES = {
   '.pdf': {
     mimeType: 'application/pdf',
@@ -46,9 +48,18 @@ function sanitizeOriginalName(originalName) {
     .slice(0, 255);
 }
 
-function mapDocument(row) {
+function mapDocument(row, currentUserId = null) {
+  const uploaderId = row.user_id !== undefined && row.user_id !== null
+    ? toPublicId('user', row.user_id)
+    : null;
+  const canDelete = currentUserId !== null && currentUserId !== undefined && row.user_id !== undefined && row.user_id !== null
+    ? String(row.user_id) === String(currentUserId)
+    : false;
+
   return {
     id: toPublicId('document', row.id),
+    uploaderId,
+    canDelete,
     subjectCode: row.subject_code,
     subjectName: row.subject_name,
     title: row.title,
@@ -75,15 +86,27 @@ function mapDocument(row) {
 
 function createDocumentService({
   pool,
+  redisClient,
   repository,
   storageDirectory = path.join(__dirname, '../../uploads/documents')
 } = {}) {
   const repo = repository || createDocumentRepository({ pool });
 
+  async function invalidateFiltersCache() {
+    if (!redisClient || redisClient.isReady === false || typeof redisClient.del !== 'function') {
+      return;
+    }
+    try {
+      await redisClient.del(DOCUMENT_FILTERS_CACHE_KEY);
+    } catch (error) {
+      console.error('Failed to invalidate document filters cache:', error);
+    }
+  }
+
   async function listDocuments(userId, query = {}) {
     const { rows, total, page, limit } = await repo.findDocuments(query, userId);
     return {
-      documents: rows.map(mapDocument),
+      documents: rows.map(row => mapDocument(row, userId)),
       pagination: {
         page,
         limit,
@@ -94,11 +117,47 @@ function createDocumentService({
   }
 
   async function getDocumentFilters() {
+    if (redisClient && redisClient.isReady !== false && typeof redisClient.get === 'function') {
+      try {
+        const cached = await redisClient.get(DOCUMENT_FILTERS_CACHE_KEY);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed && typeof parsed === 'object') {
+            return parsed;
+          }
+        }
+      } catch (error) {
+        console.error('Failed to read document filters cache:', error);
+      }
+    }
+
     const filters = await repo.findDocumentFilters();
-    return {
+    const payload = {
       ...filters,
       studentYears: [1, 2, 3, 4]
     };
+
+    if (redisClient && redisClient.isReady !== false) {
+      try {
+        if (typeof redisClient.setEx === 'function') {
+          await redisClient.setEx(
+            DOCUMENT_FILTERS_CACHE_KEY,
+            DOCUMENT_FILTERS_TTL_SECONDS,
+            JSON.stringify(payload)
+          );
+        } else if (typeof redisClient.set === 'function') {
+          await redisClient.set(
+            DOCUMENT_FILTERS_CACHE_KEY,
+            JSON.stringify(payload),
+            { EX: DOCUMENT_FILTERS_TTL_SECONDS }
+          );
+        }
+      } catch (error) {
+        console.error('Failed to write document filters cache:', error);
+      }
+    }
+
+    return payload;
   }
 
   async function createDocument(userId, input, upload) {
@@ -118,7 +177,8 @@ function createDocumentService({
         size: null,
         sourceUrl: input.sourceUrl
       });
-      return mapDocument(row);
+      await invalidateFiltersCache();
+      return mapDocument(row, userId);
     }
 
     if (!Buffer.isBuffer(upload.buffer)) {
@@ -159,7 +219,8 @@ function createDocumentService({
       }
       throw error;
     }
-    return mapDocument(row);
+    await invalidateFiltersCache();
+    return mapDocument(row, userId);
   }
 
   async function getDocumentFile(rawId) {
@@ -206,11 +267,60 @@ function createDocumentService({
     };
   }
 
-  return { listDocuments, getDocumentFilters, createDocument, getDocumentFile, setBookmark };
+  async function deleteDocument(userId, rawDocumentId) {
+    const documentId = normalizeDocumentId(rawDocumentId);
+    const row = await repo.findById(documentId);
+    if (!row) {
+      throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy tài liệu.');
+    }
+    if (String(row.user_id) !== String(userId)) {
+      throw new AppError(403, 'FORBIDDEN', 'Bạn không có quyền xóa tài liệu của người dùng khác.');
+    }
+
+    const deleted = typeof repo.deleteByIdAndOwner === 'function'
+      ? await repo.deleteByIdAndOwner(documentId, userId)
+      : false;
+    if (!deleted) {
+      throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy tài liệu.');
+    }
+
+    if (
+      !row.source_url &&
+      row.storage_name &&
+      /^[a-f0-9-]{36}\.(pdf|doc|docx|pptx)$/.test(row.storage_name)
+    ) {
+      const filePath = path.join(storageDirectory, row.storage_name);
+      try {
+        await fs.unlink(filePath);
+      } catch (cleanupError) {
+        if (cleanupError.code !== 'ENOENT') {
+          console.error('Failed to remove deleted study document file:', cleanupError.message);
+        }
+      }
+    }
+
+    await invalidateFiltersCache();
+    return {
+      id: toPublicId('document', documentId),
+      deleted: true
+    };
+  }
+
+  return {
+    listDocuments,
+    getDocumentFilters,
+    createDocument,
+    getDocumentFile,
+    setBookmark,
+    deleteDocument,
+    invalidateFiltersCache
+  };
 }
 
 module.exports = {
   MAX_DOCUMENT_SIZE_BYTES,
+  DOCUMENT_FILTERS_CACHE_KEY,
+  DOCUMENT_FILTERS_TTL_SECONDS,
   createDocumentService,
   mapDocument,
   normalizeDocumentId,

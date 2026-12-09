@@ -658,11 +658,62 @@ function toLocalDeadlineForUI(isoVal) {
 }
 
 function isBackendOnlineSession() {
-  return Boolean(
-    window.ApiService &&
-      ApiService.isAuthenticated() &&
-      !String(ApiService.getToken()).endsWith('.local_sig')
-  );
+  if (!window.ApiService || !ApiService.isAuthenticated()) {
+    return false;
+  }
+  if (typeof ApiService.isMockMode === 'function') {
+    return !ApiService.isMockMode();
+  }
+  return !String(ApiService.getToken()).endsWith('.local_sig');
+}
+
+const pendingIdPromises = new Map();
+const resolvedTempIds = new Map();
+const deletedTempIds = new Set();
+const activeWritePromises = new Set();
+
+function trackWritePromise(promise) {
+  activeWritePromises.add(promise);
+  const cleanup = () => activeWritePromises.delete(promise);
+  promise.then(cleanup, cleanup);
+  return promise;
+}
+
+function resolveEntityServerId(id, canonicalPattern) {
+  const strId = String(id || '');
+  if (canonicalPattern.test(strId)) {
+    return Promise.resolve(strId);
+  }
+  if (resolvedTempIds.has(strId)) {
+    return Promise.resolve(resolvedTempIds.get(strId));
+  }
+  if (pendingIdPromises.has(strId)) {
+    return pendingIdPromises.get(strId);
+  }
+  return Promise.resolve(null);
+}
+
+function notifyStoreWriteError(err, fallbackMessage) {
+  const message = (err && err.message) || fallbackMessage || 'Không thể đồng bộ thay đổi với máy chủ.';
+  if (window.UIStates && typeof window.UIStates.showApiError === 'function') {
+    window.UIStates.showApiError(err, message);
+    return;
+  }
+  if (window.Swal && typeof window.Swal.fire === 'function') {
+    window.Swal.fire({
+      icon: 'error',
+      title: 'Không thể lưu thay đổi',
+      text: message,
+      toast: true,
+      position: 'top-end',
+      timer: 4000,
+      showConfirmButton: false
+    });
+    return;
+  }
+  if (typeof window.showToast === 'function') {
+    window.showToast(message, 'error');
+  }
 }
 
 // Làm mới giao diện trang hiện tại sau khi đồng bộ dữ liệu người dùng từ Server
@@ -1018,9 +1069,11 @@ const AppStore = {
   },
 
   updateUser(userData) {
+    const scope = getCurrentUserScope();
     const current = this.getUser();
+    const snapshotUser = JSON.parse(JSON.stringify(current));
     const updated = { ...current, ...userData };
-    writeScopedJson('user', updated);
+    writeScopedJson('user', updated, scope);
     this.syncAccountRegistryUser(updated);
 
     if (isBackendOnlineSession()) {
@@ -1038,13 +1091,27 @@ const AppStore = {
       if (userData.browserReminder !== undefined) apiPayload.browserReminder = Boolean(userData.browserReminder);
 
       if (Object.keys(apiPayload).length > 0) {
-        ApiService.updateProfile(apiPayload, { silent: true })
-          .then(serverUser => {
-            if (serverUser) {
-              writeScopedJson('user', { ...updated, ...serverUser, avatar: updated.avatar || serverUser.avatar || DEFAULT_AVATAR });
-            }
-          })
-          .catch(err => console.warn('Lưu hồ sơ lên server thất bại:', err));
+        trackWritePromise(
+          ApiService.updateProfile(apiPayload, { silent: true })
+            .then(serverUser => {
+              if (serverUser && typeof serverUser === 'object' && !Array.isArray(serverUser) && serverUser.id) {
+                const latestLocal = readScopedJson('user', updated);
+                const mergedServer = {
+                  ...latestLocal,
+                  ...serverUser,
+                  avatar: updated.avatar || serverUser.avatar || DEFAULT_AVATAR
+                };
+                writeScopedJson('user', mergedServer, scope);
+                this.syncAccountRegistryUser(mergedServer);
+              }
+            })
+            .catch(err => {
+              writeScopedJson('user', snapshotUser, scope);
+              this.syncAccountRegistryUser(snapshotUser);
+              triggerPageRefresh();
+              notifyStoreWriteError(err, 'Không thể lưu hồ sơ lên máy chủ. Đã khôi phục dữ liệu cũ.');
+            })
+        );
       }
     }
 
@@ -1056,9 +1123,11 @@ const AppStore = {
     return readScopedJson('classes', []);
   },
   getClassById(id) {
-    return this.getClasses().find(c => c.id === id);
+    const targetId = resolvedTempIds.get(id) || id;
+    return this.getClasses().find(c => c.id === id || c.id === targetId);
   },
   addClass(classData) {
+    const scope = getCurrentUserScope();
     const list = this.getClasses();
     const tempId = 'cls_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
     const newClass = {
@@ -1080,42 +1149,65 @@ const AppStore = {
     }
 
     list.push(newClass);
-    writeScopedJson('classes', list);
+    writeScopedJson('classes', list, scope);
 
     if (isBackendOnlineSession()) {
-      ApiService.createClass({
-        title: newClass.title,
-        code: newClass.code || null,
-        room: newClass.room || null,
-        lecturer: newClass.lecturer || null,
-        dayOfWeek: Number(newClass.dayOfWeek),
-        startTime: newClass.startTime,
-        endTime: newClass.endTime,
-        color: newClass.color,
-        notes: newClass.notes || null
-      }, { silent: true })
-        .then(serverClass => {
-          if (serverClass && serverClass.id) {
-            const currentList = this.getClasses().map(item =>
-              item.id === tempId ? { ...item, id: serverClass.id } : item
-            );
-            writeScopedJson('classes', currentList);
-            if (window.calendar && typeof window.calendar.refetchEvents === 'function') {
-              window.calendar.refetchEvents();
+      const idPromise = trackWritePromise(
+        ApiService.createClass({
+          title: newClass.title,
+          code: newClass.code || null,
+          room: newClass.room || null,
+          lecturer: newClass.lecturer || null,
+          dayOfWeek: Number(newClass.dayOfWeek),
+          startTime: newClass.startTime,
+          endTime: newClass.endTime,
+          color: newClass.color,
+          notes: newClass.notes || null
+        }, { silent: true })
+          .then(serverClass => {
+            pendingIdPromises.delete(tempId);
+            if (serverClass && typeof serverClass === 'object' && !Array.isArray(serverClass) && serverClass.id) {
+              resolvedTempIds.set(tempId, serverClass.id);
+              if (deletedTempIds.has(tempId)) {
+                deletedTempIds.delete(tempId);
+                return serverClass.id;
+              }
+              const currentList = readScopedJson('classes', []).map(item =>
+                item.id === tempId ? { ...item, id: serverClass.id } : item
+              );
+              writeScopedJson('classes', currentList, scope);
+              if (window.calendar && typeof window.calendar.refetchEvents === 'function') {
+                window.calendar.refetchEvents();
+              }
+              return serverClass.id;
             }
-          }
-        })
-        .catch(err => console.warn('Không thể lưu môn học lên server:', err));
+            return null;
+          })
+          .catch(err => {
+            pendingIdPromises.delete(tempId);
+            deletedTempIds.delete(tempId);
+            const rolledBack = readScopedJson('classes', []).filter(item => item.id !== tempId);
+            writeScopedJson('classes', rolledBack, scope);
+            triggerPageRefresh();
+            notifyStoreWriteError(err, 'Không thể lưu môn học lên máy chủ. Đã hoàn tác thay đổi.');
+            return null;
+          })
+      );
+      pendingIdPromises.set(tempId, idPromise);
     }
 
     return { class: newClass, conflict };
   },
 
   updateClass(id, updatedData) {
+    const scope = getCurrentUserScope();
     const list = this.getClasses();
-    const index = list.findIndex(c => c.id === id);
+    const targetId = resolvedTempIds.get(id) || id;
+    const index = list.findIndex(c => c.id === id || c.id === targetId);
     if (index === -1) return null;
 
+    const previousItem = JSON.parse(JSON.stringify(list[index]));
+    const activeId = list[index].id;
     const merged = {
       ...list[index],
       ...updatedData,
@@ -1124,7 +1216,7 @@ const AppStore = {
       endTime: String(updatedData.endTime || list[index].endTime).slice(0, 5),
       color: sanitizeColor(updatedData.color || list[index].color)
     };
-    const conflict = this.checkClassConflict(merged, id);
+    const conflict = this.checkClassConflict(merged, activeId);
     if (conflict.hasConflict) {
       merged.warning = `Trùng lịch với: ${conflict.conflictingEvent.title} (${conflict.conflictingEvent.startTime} - ${conflict.conflictingEvent.endTime})`;
     } else {
@@ -1132,32 +1224,69 @@ const AppStore = {
     }
 
     list[index] = merged;
-    writeScopedJson('classes', list);
+    writeScopedJson('classes', list, scope);
 
-    if (isBackendOnlineSession() && /^cls_[1-9]\d*$/.test(id)) {
-      ApiService.updateClass(id, {
-        title: merged.title,
-        code: merged.code || null,
-        room: merged.room || null,
-        lecturer: merged.lecturer || null,
-        dayOfWeek: Number(merged.dayOfWeek),
-        startTime: merged.startTime,
-        endTime: merged.endTime,
-        color: merged.color,
-        notes: merged.notes || null
-      }, { silent: true }).catch(err => console.warn('Không thể cập nhật môn học trên server:', err));
+    if (isBackendOnlineSession()) {
+      trackWritePromise(
+        resolveEntityServerId(activeId, /^cls_[1-9]\d*$/).then(serverId => {
+          if (!serverId) return;
+          return ApiService.updateClass(serverId, {
+            title: merged.title,
+            code: merged.code || null,
+            room: merged.room || null,
+            lecturer: merged.lecturer || null,
+            dayOfWeek: Number(merged.dayOfWeek),
+            startTime: merged.startTime,
+            endTime: merged.endTime,
+            color: merged.color,
+            notes: merged.notes || null
+          }, { silent: true }).catch(err => {
+            const currentList = readScopedJson('classes', []).map(item =>
+              (item.id === activeId || item.id === serverId)
+                ? { ...previousItem, id: item.id }
+                : item
+            );
+            writeScopedJson('classes', currentList, scope);
+            triggerPageRefresh();
+            notifyStoreWriteError(err, 'Không thể cập nhật môn học trên máy chủ. Đã hoàn tác thay đổi.');
+          });
+        })
+      );
     }
 
     return { class: merged, conflict };
   },
 
   deleteClass(id) {
-    const list = this.getClasses().filter(c => c.id !== id);
-    writeScopedJson('classes', list);
+    const scope = getCurrentUserScope();
+    const targetId = resolvedTempIds.get(id) || id;
+    const currentList = this.getClasses();
+    const removedIndex = currentList.findIndex(c => c.id === id || c.id === targetId);
+    const removedItem = removedIndex !== -1 ? JSON.parse(JSON.stringify(currentList[removedIndex])) : null;
+    const list = currentList.filter(c => c.id !== id && c.id !== targetId);
+    writeScopedJson('classes', list, scope);
 
-    if (isBackendOnlineSession() && /^cls_[1-9]\d*$/.test(id)) {
-      ApiService.deleteClass(id, { silent: true }).catch(err =>
-        console.warn('Không thể xóa môn học trên server:', err)
+    if (pendingIdPromises.has(id)) {
+      deletedTempIds.add(id);
+    }
+
+    if (isBackendOnlineSession()) {
+      trackWritePromise(
+        resolveEntityServerId(targetId, /^cls_[1-9]\d*$/).then(serverId => {
+          if (!serverId) return;
+          return ApiService.deleteClass(serverId, { silent: true }).catch(err => {
+            if (removedItem) {
+              const latest = readScopedJson('classes', []);
+              if (!latest.some(item => item.id === serverId || item.id === removedItem.id)) {
+                const restored = [...latest];
+                restored.splice(Math.min(removedIndex, restored.length), 0, { ...removedItem, id: serverId });
+                writeScopedJson('classes', restored, scope);
+              }
+            }
+            triggerPageRefresh();
+            notifyStoreWriteError(err, 'Không thể xóa môn học trên máy chủ. Đã khôi phục dữ liệu.');
+          });
+        })
       );
     }
     return true;
@@ -1183,9 +1312,11 @@ const AppStore = {
     return readScopedJson('work_schedules', []);
   },
   getWorkScheduleById(id) {
-    return this.getWorkSchedules().find(s => s.id === id);
+    const targetId = resolvedTempIds.get(id) || id;
+    return this.getWorkSchedules().find(s => s.id === id || s.id === targetId);
   },
   addWorkSchedule(shiftData) {
+    const scope = getCurrentUserScope();
     const list = this.getWorkSchedules();
     const tempId = 'wrk_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
     const newShift = {
@@ -1210,43 +1341,66 @@ const AppStore = {
     }
 
     list.push(newShift);
-    writeScopedJson('work_schedules', list);
+    writeScopedJson('work_schedules', list, scope);
 
     if (isBackendOnlineSession()) {
-      ApiService.createWorkSchedule({
-        title: newShift.title,
-        workplace: newShift.workplace || null,
-        dayOfWeek: newShift.dayOfWeek !== null ? Number(newShift.dayOfWeek) : null,
-        workDate: newShift.workDate || null,
-        startTime: newShift.startTime,
-        endTime: newShift.endTime,
-        startDate: newShift.startDate || null,
-        endDate: newShift.endDate || null,
-        color: newShift.color,
-        notes: newShift.notes || null
-      }, { silent: true })
-        .then(serverShift => {
-          if (serverShift && serverShift.id) {
-            const currentList = this.getWorkSchedules().map(item =>
-              item.id === tempId ? { ...item, id: serverShift.id } : item
-            );
-            writeScopedJson('work_schedules', currentList);
-            if (window.calendar && typeof window.calendar.refetchEvents === 'function') {
-              window.calendar.refetchEvents();
+      const idPromise = trackWritePromise(
+        ApiService.createWorkSchedule({
+          title: newShift.title,
+          workplace: newShift.workplace || null,
+          dayOfWeek: newShift.dayOfWeek !== null ? Number(newShift.dayOfWeek) : null,
+          workDate: newShift.workDate || null,
+          startTime: newShift.startTime,
+          endTime: newShift.endTime,
+          startDate: newShift.startDate || null,
+          endDate: newShift.endDate || null,
+          color: newShift.color,
+          notes: newShift.notes || null
+        }, { silent: true })
+          .then(serverShift => {
+            pendingIdPromises.delete(tempId);
+            if (serverShift && typeof serverShift === 'object' && !Array.isArray(serverShift) && serverShift.id) {
+              resolvedTempIds.set(tempId, serverShift.id);
+              if (deletedTempIds.has(tempId)) {
+                deletedTempIds.delete(tempId);
+                return serverShift.id;
+              }
+              const currentList = readScopedJson('work_schedules', []).map(item =>
+                item.id === tempId ? { ...item, id: serverShift.id } : item
+              );
+              writeScopedJson('work_schedules', currentList, scope);
+              if (window.calendar && typeof window.calendar.refetchEvents === 'function') {
+                window.calendar.refetchEvents();
+              }
+              return serverShift.id;
             }
-          }
-        })
-        .catch(err => console.warn('Không thể lưu ca làm việc lên server:', err));
+            return null;
+          })
+          .catch(err => {
+            pendingIdPromises.delete(tempId);
+            deletedTempIds.delete(tempId);
+            const rolledBack = readScopedJson('work_schedules', []).filter(item => item.id !== tempId);
+            writeScopedJson('work_schedules', rolledBack, scope);
+            triggerPageRefresh();
+            notifyStoreWriteError(err, 'Không thể lưu ca làm việc lên máy chủ. Đã hoàn tác thay đổi.');
+            return null;
+          })
+      );
+      pendingIdPromises.set(tempId, idPromise);
     }
 
     return { shift: newShift, conflict };
   },
 
   updateWorkSchedule(id, updatedData) {
+    const scope = getCurrentUserScope();
     const list = this.getWorkSchedules();
-    const index = list.findIndex(s => s.id === id);
+    const targetId = resolvedTempIds.get(id) || id;
+    const index = list.findIndex(s => s.id === id || s.id === targetId);
     if (index === -1) return null;
 
+    const previousItem = JSON.parse(JSON.stringify(list[index]));
+    const activeId = list[index].id;
     const merged = {
       ...list[index],
       ...updatedData,
@@ -1261,7 +1415,7 @@ const AppStore = {
       color: sanitizeColor(updatedData.color || list[index].color)
     };
 
-    const conflict = this.checkWorkShiftConflict(merged, id);
+    const conflict = this.checkWorkShiftConflict(merged, activeId);
     if (conflict.hasConflict) {
       merged.warning = `Trùng lịch với: ${conflict.conflictingEvent.title} (${conflict.conflictingEvent.startTime} - ${conflict.conflictingEvent.endTime})`;
     } else {
@@ -1269,33 +1423,70 @@ const AppStore = {
     }
 
     list[index] = merged;
-    writeScopedJson('work_schedules', list);
+    writeScopedJson('work_schedules', list, scope);
 
-    if (isBackendOnlineSession() && /^wrk_[1-9]\d*$/.test(id)) {
-      ApiService.updateWorkSchedule(id, {
-        title: merged.title,
-        workplace: merged.workplace || null,
-        dayOfWeek: merged.dayOfWeek !== null ? Number(merged.dayOfWeek) : null,
-        workDate: merged.workDate || null,
-        startTime: merged.startTime,
-        endTime: merged.endTime,
-        startDate: merged.startDate || null,
-        endDate: merged.endDate || null,
-        color: merged.color,
-        notes: merged.notes || null
-      }, { silent: true }).catch(err => console.warn('Không thể cập nhật ca làm việc trên server:', err));
+    if (isBackendOnlineSession()) {
+      trackWritePromise(
+        resolveEntityServerId(activeId, /^wrk_[1-9]\d*$/).then(serverId => {
+          if (!serverId) return;
+          return ApiService.updateWorkSchedule(serverId, {
+            title: merged.title,
+            workplace: merged.workplace || null,
+            dayOfWeek: merged.dayOfWeek !== null ? Number(merged.dayOfWeek) : null,
+            workDate: merged.workDate || null,
+            startTime: merged.startTime,
+            endTime: merged.endTime,
+            startDate: merged.startDate || null,
+            endDate: merged.endDate || null,
+            color: merged.color,
+            notes: merged.notes || null
+          }, { silent: true }).catch(err => {
+            const currentList = readScopedJson('work_schedules', []).map(item =>
+              (item.id === activeId || item.id === serverId)
+                ? { ...previousItem, id: item.id }
+                : item
+            );
+            writeScopedJson('work_schedules', currentList, scope);
+            triggerPageRefresh();
+            notifyStoreWriteError(err, 'Không thể cập nhật ca làm việc trên máy chủ. Đã hoàn tác thay đổi.');
+          });
+        })
+      );
     }
 
     return { shift: merged, conflict };
   },
 
   deleteWorkSchedule(id) {
-    const list = this.getWorkSchedules().filter(s => s.id !== id);
-    writeScopedJson('work_schedules', list);
+    const scope = getCurrentUserScope();
+    const targetId = resolvedTempIds.get(id) || id;
+    const currentList = this.getWorkSchedules();
+    const removedIndex = currentList.findIndex(s => s.id === id || s.id === targetId);
+    const removedItem = removedIndex !== -1 ? JSON.parse(JSON.stringify(currentList[removedIndex])) : null;
+    const list = currentList.filter(s => s.id !== id && s.id !== targetId);
+    writeScopedJson('work_schedules', list, scope);
 
-    if (isBackendOnlineSession() && /^wrk_[1-9]\d*$/.test(id)) {
-      ApiService.deleteWorkSchedule(id, { silent: true }).catch(err =>
-        console.warn('Không thể xóa ca làm việc trên server:', err)
+    if (pendingIdPromises.has(id)) {
+      deletedTempIds.add(id);
+    }
+
+    if (isBackendOnlineSession()) {
+      trackWritePromise(
+        resolveEntityServerId(targetId, /^wrk_[1-9]\d*$/).then(serverId => {
+          if (!serverId) return;
+          return ApiService.deleteWorkSchedule(serverId, { silent: true }).catch(err => {
+            if (removedItem) {
+              const latest = readScopedJson('work_schedules', []);
+              if (!latest.some(item => item.id === serverId || item.id === removedItem.id)) {
+                const restored = [...latest];
+                restored.splice(Math.min(removedIndex, restored.length), 0, { ...removedItem, id: serverId });
+                writeScopedJson('work_schedules', restored, scope);
+              }
+            }
+            triggerPageRefresh();
+            notifyStoreWriteError(err, 'Không thể xóa ca làm việc trên máy chủ. Đã khôi phục dữ liệu.');
+          });
+        })
       );
     }
     return true;
@@ -1338,9 +1529,11 @@ const AppStore = {
     return readScopedJson('tasks', []);
   },
   getTaskById(id) {
-    return this.getTasks().find(t => t.id === id);
+    const targetId = resolvedTempIds.get(id) || id;
+    return this.getTasks().find(t => t.id === id || t.id === targetId);
   },
   addTask(taskData) {
+    const scope = getCurrentUserScope();
     const tasks = this.getTasks();
     const tempId = 'tsk_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
     let status = taskData.status || 'todo';
@@ -1364,29 +1557,54 @@ const AppStore = {
     };
 
     tasks.unshift(newTask);
-    writeScopedJson('tasks', tasks);
+    writeScopedJson('tasks', tasks, scope);
 
     if (isBackendOnlineSession()) {
-      ApiService.createTask({
-        title: newTask.title,
-        subject: newTask.subject || null,
-        description: newTask.description || null,
-        priority: newTask.priority,
-        status: newTask.status,
-        progress: newTask.progress,
-        estimatedHours: newTask.estimatedHours,
-        deadline: toIsoDeadlineForApi(newTask.deadline)
-      }, { silent: true })
-        .then(serverTask => {
-          if (serverTask && serverTask.id) {
-            const currentTasks = this.getTasks().map(t =>
-              t.id === tempId ? { ...t, id: serverTask.id } : t
-            );
-            writeScopedJson('tasks', currentTasks);
+      const idPromise = trackWritePromise(
+        ApiService.createTask({
+          title: newTask.title,
+          subject: newTask.subject || null,
+          description: newTask.description || null,
+          priority: newTask.priority,
+          status: newTask.status,
+          progress: newTask.progress,
+          estimatedHours: newTask.estimatedHours,
+          deadline: toIsoDeadlineForApi(newTask.deadline)
+        }, { silent: true })
+          .then(serverTask => {
+            pendingIdPromises.delete(tempId);
+            if (serverTask && typeof serverTask === 'object' && !Array.isArray(serverTask) && serverTask.id) {
+              resolvedTempIds.set(tempId, serverTask.id);
+              if (deletedTempIds.has(tempId)) {
+                deletedTempIds.delete(tempId);
+                return serverTask.id;
+              }
+              const currentTasks = readScopedJson('tasks', []).map(t =>
+                t.id === tempId ? { ...t, id: serverTask.id } : t
+              );
+              writeScopedJson('tasks', currentTasks, scope);
+              const currentEvents = readScopedJson('scheduled_events', []).map(ev =>
+                ev.taskId === tempId ? { ...ev, taskId: serverTask.id } : ev
+              );
+              writeScopedJson('scheduled_events', currentEvents, scope);
+              triggerPageRefresh();
+              return serverTask.id;
+            }
+            return null;
+          })
+          .catch(err => {
+            pendingIdPromises.delete(tempId);
+            deletedTempIds.delete(tempId);
+            const rolledBackTasks = readScopedJson('tasks', []).filter(t => t.id !== tempId);
+            writeScopedJson('tasks', rolledBackTasks, scope);
+            const rolledBackEvents = readScopedJson('scheduled_events', []).filter(ev => ev.taskId !== tempId);
+            writeScopedJson('scheduled_events', rolledBackEvents, scope);
             triggerPageRefresh();
-          }
-        })
-        .catch(err => console.warn('Không thể lưu công việc lên server:', err));
+            notifyStoreWriteError(err, 'Không thể lưu công việc lên máy chủ. Đã hoàn tác thay đổi.');
+            return null;
+          })
+      );
+      pendingIdPromises.set(tempId, idPromise);
     } else {
       this.scanLocalDeadlineReminders(24);
     }
@@ -1395,11 +1613,15 @@ const AppStore = {
   },
 
   updateTask(id, updatedData) {
+    const scope = getCurrentUserScope();
     const tasks = this.getTasks();
-    const index = tasks.findIndex(t => t.id === id);
+    const targetId = resolvedTempIds.get(id) || id;
+    const index = tasks.findIndex(t => t.id === id || t.id === targetId);
     if (index === -1) return null;
 
     const current = tasks[index];
+    const previousItem = JSON.parse(JSON.stringify(current));
+    const activeId = current.id;
     const next = { ...current, ...updatedData };
 
     // Đảm bảo quy tắc nhất quán giữa status 'done' và progress 100%
@@ -1415,9 +1637,9 @@ const AppStore = {
     }
 
     tasks[index] = next;
-    writeScopedJson('tasks', tasks);
+    writeScopedJson('tasks', tasks, scope);
 
-    if (isBackendOnlineSession() && /^tsk_[1-9]\d*$/.test(id)) {
+    if (isBackendOnlineSession()) {
       const apiPatch = {};
       if (updatedData.title !== undefined) apiPatch.title = next.title;
       if (updatedData.subject !== undefined) apiPatch.subject = next.subject || null;
@@ -1431,11 +1653,23 @@ const AppStore = {
       }
 
       if (Object.keys(apiPatch).length > 0) {
-        ApiService.updateTask(id, apiPatch, { silent: true }).catch(err =>
-          console.warn('Không thể cập nhật công việc trên server:', err)
+        trackWritePromise(
+          resolveEntityServerId(activeId, /^tsk_[1-9]\d*$/).then(serverId => {
+            if (!serverId) return;
+            return ApiService.updateTask(serverId, apiPatch, { silent: true }).catch(err => {
+              const currentTasks = readScopedJson('tasks', []).map(t =>
+                (t.id === activeId || t.id === serverId)
+                  ? { ...previousItem, id: t.id }
+                  : t
+              );
+              writeScopedJson('tasks', currentTasks, scope);
+              triggerPageRefresh();
+              notifyStoreWriteError(err, 'Không thể cập nhật công việc trên máy chủ. Đã hoàn tác thay đổi.');
+            });
+          })
         );
       }
-    } else if (!isBackendOnlineSession()) {
+    } else {
       this.scanLocalDeadlineReminders(24);
     }
 
@@ -1443,18 +1677,134 @@ const AppStore = {
   },
 
   deleteTask(id) {
-    const tasks = this.getTasks().filter(t => t.id !== id);
-    writeScopedJson('tasks', tasks);
+    const scope = getCurrentUserScope();
+    const targetId = resolvedTempIds.get(id) || id;
+    const currentTasks = this.getTasks();
+    const removedIndex = currentTasks.findIndex(t => t.id === id || t.id === targetId);
+    const removedTask = removedIndex !== -1 ? JSON.parse(JSON.stringify(currentTasks[removedIndex])) : null;
+    const tasks = currentTasks.filter(t => t.id !== id && t.id !== targetId);
+    writeScopedJson('tasks', tasks, scope);
 
-    const events = this.getScheduledEvents().filter(ev => ev.taskId !== id);
+    const currentEvents = this.getScheduledEvents();
+    const removedEvents = currentEvents.filter(ev => ev.taskId === id || ev.taskId === targetId);
+    const events = currentEvents.filter(ev => ev.taskId !== id && ev.taskId !== targetId);
     this.saveScheduledEvents(events);
 
-    if (isBackendOnlineSession() && /^tsk_[1-9]\d*$/.test(id)) {
-      ApiService.deleteTask(id, { silent: true }).catch(err =>
-        console.warn('Không thể xóa công việc trên server:', err)
+    if (pendingIdPromises.has(id)) {
+      deletedTempIds.add(id);
+    }
+
+    if (isBackendOnlineSession()) {
+      trackWritePromise(
+        resolveEntityServerId(targetId, /^tsk_[1-9]\d*$/).then(serverId => {
+          if (!serverId) return;
+          return ApiService.deleteTask(serverId, { silent: true }).catch(err => {
+            if (removedTask) {
+              const latestTasks = readScopedJson('tasks', []);
+              if (!latestTasks.some(t => t.id === serverId || t.id === removedTask.id)) {
+                const restoredTasks = [...latestTasks];
+                restoredTasks.splice(Math.min(removedIndex, restoredTasks.length), 0, { ...removedTask, id: serverId });
+                writeScopedJson('tasks', restoredTasks, scope);
+              }
+            }
+            if (removedEvents.length > 0) {
+              const latestEvents = readScopedJson('scheduled_events', []);
+              const restoredEvents = [
+                ...latestEvents,
+                ...removedEvents
+                  .filter(ev => !latestEvents.some(existing => existing.id === ev.id))
+                  .map(ev => ({ ...ev, taskId: serverId }))
+              ];
+              writeScopedJson('scheduled_events', restoredEvents, scope);
+            }
+            triggerPageRefresh();
+            notifyStoreWriteError(err, 'Không thể xóa công việc trên máy chủ. Đã khôi phục dữ liệu.');
+          });
+        })
       );
     }
     return true;
+  },
+
+  flushPendingWrites() {
+    return Promise.allSettled([...activeWritePromises]);
+  },
+
+  getWeeklyStatisticsSummary() {
+    const labels = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'];
+    const now = new Date();
+    const dayOfWeek = now.getDay(); // 0 = CN, 1 = Thứ 2 .. 6 = Thứ 7
+    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday);
+
+    const dates = [];
+    const dateMap = new Map();
+    for (let i = 0; i < 7; i += 1) {
+      const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      const iso = `${yyyy}-${mm}-${dd}`;
+      dates.push(iso);
+      dateMap.set(iso, i);
+    }
+
+    const tasks = this.getTasks();
+    const events = this.getScheduledEvents();
+    const classes = this.getClasses();
+
+    const completedTasks = [0, 0, 0, 0, 0, 0, 0];
+    const studyMinutes = [0, 0, 0, 0, 0, 0, 0];
+    const byStatus = { todo: 0, inprogress: 0, done: 0, total: tasks.length, completionRate: 0 };
+
+    tasks.forEach(t => {
+      const st = t.status || 'todo';
+      if (Object.hasOwn(byStatus, st)) byStatus[st] += 1;
+      if (st === 'done') {
+        const rawDate = t.updatedAt || t.deadline || t.createdAt;
+        const isoDate = rawDate ? String(rawDate).slice(0, 10) : dates[(dayOfWeek + 6) % 7];
+        const idx = dateMap.get(isoDate);
+        if (idx !== undefined) completedTasks[idx] += 1;
+      }
+    });
+
+    byStatus.completionRate = byStatus.total > 0 ? Math.round((byStatus.done / byStatus.total) * 100) : 0;
+
+    events.forEach(ev => {
+      if (!ev.start || !ev.end) return;
+      const startMs = new Date(ev.start).getTime();
+      const endMs = new Date(ev.end).getTime();
+      if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return;
+      const isoDate = String(ev.start).slice(0, 10);
+      const idx = dateMap.get(isoDate);
+      if (idx !== undefined) {
+        studyMinutes[idx] += (endMs - startMs) / 60000;
+      }
+    });
+
+    classes.forEach(cls => {
+      const [sh, sm] = String(cls.startTime || '00:00').slice(0, 5).split(':').map(Number);
+      const [eh, em] = String(cls.endTime || '00:00').slice(0, 5).split(':').map(Number);
+      const mins = Math.max(0, (eh * 60 + em) - (sh * 60 + sm));
+      if (!mins) return;
+      const clsDay = Number(cls.dayOfWeek); // 0 = CN, 1..6 = T2..T7
+      const idx = clsDay === 0 ? 6 : clsDay - 1;
+      if (idx >= 0 && idx < 7) {
+        studyMinutes[idx] += mins;
+      }
+    });
+
+    return {
+      weekStart: dates[0],
+      weekEnd: dates[6],
+      byStatus,
+      weekly: {
+        labels,
+        dates,
+        completedTasks,
+        studyHours: studyMinutes.map(m => Math.round((m / 60) * 100) / 100)
+      }
+    };
   },
 
   // === NOTIFICATIONS ===
@@ -1750,9 +2100,15 @@ const AppStore = {
   },
 
   applyProposedSchedule(proposedPlan, breakMinutes = 15) {
+    const scope = getCurrentUserScope();
     const scheduledEvents = this.getScheduledEvents();
     const tasks = this.getTasks();
+    const notifs = this.getNotifications();
     const user = this.getUser();
+
+    const snapshotEvents = JSON.parse(JSON.stringify(scheduledEvents));
+    const snapshotTasks = JSON.parse(JSON.stringify(tasks));
+    const snapshotNotifs = JSON.parse(JSON.stringify(notifs));
 
     proposedPlan.forEach(item => {
       const newEvent = {
@@ -1767,7 +2123,8 @@ const AppStore = {
       };
       scheduledEvents.push(newEvent);
 
-      const tIndex = tasks.findIndex(t => t.id === item.taskId);
+      const targetTaskId = resolvedTempIds.get(item.taskId) || item.taskId;
+      const tIndex = tasks.findIndex(t => t.id === item.taskId || t.id === targetTaskId);
       if (tIndex !== -1) {
         tasks[tIndex].scheduled = true;
         tasks[tIndex].scheduledTime = {
@@ -1779,9 +2136,8 @@ const AppStore = {
     });
 
     this.saveScheduledEvents(scheduledEvents);
-    writeScopedJson('tasks', tasks);
+    writeScopedJson('tasks', tasks, scope);
 
-    const notifs = this.getNotifications();
     notifs.unshift({
       id: 'notif_' + Date.now(),
       title: 'Tự động sắp xếp thành công!',
@@ -1790,39 +2146,49 @@ const AppStore = {
       time: 'Vừa xong',
       read: false
     });
-    writeScopedJson('notifications', notifs);
+    writeScopedJson('notifications', notifs, scope);
 
     if (isBackendOnlineSession()) {
-      const validPlan = proposedPlan
-        .filter(item => /^tsk_[1-9]\d*$/.test(item.taskId))
-        .map(item => {
-          const startTime = String(item.startTime).slice(0, 5);
-          const endTime = String(item.endTime).slice(0, 5);
-          const [sh, sm] = startTime.split(':').map(Number);
-          const [eh, em] = endTime.split(':').map(Number);
-          const computedMinutes = (eh * 60 + em) - (sh * 60 + sm);
-          const durationMinutes = Number(item.durationMinutes) > 0
-            ? Math.round(Number(item.durationMinutes))
-            : computedMinutes;
-          return {
-            taskId: item.taskId,
-            date: item.date,
-            startTime,
-            endTime,
-            durationMinutes
-          };
-        });
-
-      if (validPlan.length > 0) {
-        ApiService.applyAutoSchedule(
-          validPlan,
-          Number(breakMinutes || user.breakMinutes || 15),
-          user.timezone || 'Asia/Ho_Chi_Minh',
-          { silent: true }
-        )
-          .then(() => this.syncFromServer())
-          .catch(err => console.warn('Không thể đồng bộ lịch tự động lên server:', err));
-      }
+      trackWritePromise(
+        Promise.all(
+          proposedPlan.map(async item => {
+            const resolvedTaskId = await resolveEntityServerId(item.taskId, /^tsk_[1-9]\d*$/);
+            if (!resolvedTaskId) return null;
+            const startTime = String(item.startTime).slice(0, 5);
+            const endTime = String(item.endTime).slice(0, 5);
+            const [sh, sm] = startTime.split(':').map(Number);
+            const [eh, em] = endTime.split(':').map(Number);
+            const computedMinutes = (eh * 60 + em) - (sh * 60 + sm);
+            const durationMinutes = Number(item.durationMinutes) > 0
+              ? Math.round(Number(item.durationMinutes))
+              : computedMinutes;
+            return {
+              taskId: resolvedTaskId,
+              date: item.date,
+              startTime,
+              endTime,
+              durationMinutes
+            };
+          })
+        ).then(resolvedItems => {
+          const validPlan = resolvedItems.filter(Boolean);
+          if (validPlan.length === 0) return null;
+          return ApiService.applyAutoSchedule(
+            validPlan,
+            Number(breakMinutes || user.breakMinutes || 15),
+            user.timezone || 'Asia/Ho_Chi_Minh',
+            { silent: true }
+          )
+            .then(() => this.syncFromServer())
+            .catch(err => {
+              writeScopedJson('scheduled_events', snapshotEvents, scope);
+              writeScopedJson('tasks', snapshotTasks, scope);
+              writeScopedJson('notifications', snapshotNotifs, scope);
+              triggerPageRefresh();
+              notifyStoreWriteError(err, 'Không thể áp dụng lịch tự động trên máy chủ. Đã hoàn tác thay đổi.');
+            });
+        })
+      );
     }
 
     return true;

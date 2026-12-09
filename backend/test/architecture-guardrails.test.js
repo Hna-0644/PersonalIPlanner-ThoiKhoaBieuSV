@@ -780,6 +780,13 @@ test('Guardrail 5 — Redis Cache-Aside hit/miss/versioned invalidation in taskS
   const notificationsDb = [];
   const notificationPool = {
     async execute(sql, params) {
+      if (sql.includes('FROM study_preferences')) {
+        return [[{
+          preferred_hours: {},
+          break_minutes: 15,
+          timezone: 'Asia/Tokyo'
+        }], []];
+      }
       if (sql.includes('FROM tasks') && sql.includes("status IN ('todo', 'inprogress')")) {
         return [[{
           id: 88,
@@ -793,18 +800,22 @@ test('Guardrail 5 — Redis Cache-Aside hit/miss/versioned invalidation in taskS
           deadline: upcomingDeadlineUtc
         }], []];
       }
-      if (sql.includes('FROM notifications') && sql.includes('WHERE user_id = ? AND read_at IS NULL AND title = ? AND message = ?')) {
-        const [userId, title, message] = params;
+      if (sql.includes('FROM notifications') && sql.includes('(? IS NOT NULL AND task_id = ?)')) {
+        const [userId, taskId, , title, message] = params;
         const found = notificationsDb.find(
-          n => String(n.user_id) === String(userId) && n.read_at === null && n.title === title && n.message === message
+          n =>
+            String(n.user_id) === String(userId) &&
+            ((taskId !== null && String(n.task_id) === String(taskId)) ||
+              (n.title === title && n.message === message))
         );
         return [found ? [found] : [], []];
       }
       if (sql.includes('INSERT INTO notifications')) {
-        const [userId, type, title, message, scheduledAt, deliveryStatus] = params;
+        const [userId, taskId, type, title, message, scheduledAt, deliveryStatus] = params;
         const newRow = {
           id: notificationsDb.length + 1,
           user_id: userId,
+          task_id: taskId,
           type,
           title,
           message,
@@ -816,9 +827,15 @@ test('Guardrail 5 — Redis Cache-Aside hit/miss/versioned invalidation in taskS
         notificationsDb.push(newRow);
         return [{ insertId: newRow.id }, []];
       }
+      if (sql.includes('UPDATE notifications SET read_at')) {
+        const [id, userId] = params;
+        const found = notificationsDb.find(n => String(n.id) === String(id) && String(n.user_id) === String(userId));
+        if (found) found.read_at = '2026-12-10 00:00:00.000';
+        return [{ affectedRows: found ? 1 : 0 }, []];
+      }
       if (sql.includes('FROM notifications') && sql.includes('WHERE id = ? AND user_id = ?')) {
         const [id, userId] = params;
-        const found = notificationsDb.find(n => n.id === id && String(n.user_id) === String(userId));
+        const found = notificationsDb.find(n => String(n.id) === String(id) && String(n.user_id) === String(userId));
         return [found ? [found] : [], []];
       }
       throw new Error(`Unexpected SQL in notification reminder test: ${sql}`);
@@ -830,7 +847,7 @@ test('Guardrail 5 — Redis Cache-Aside hit/miss/versioned invalidation in taskS
     redisClient: mockRedis
   });
 
-  // First scan creates 1 reminder notification
+  // First scan creates 1 reminder notification formatted in user's configured timezone
   const firstScan = await notificationService.generateDeadlineReminders('5', { withinHours: 24 });
   assert.equal(firstScan.scannedCount, 1);
   assert.equal(firstScan.createdCount, 1);
@@ -843,5 +860,11 @@ test('Guardrail 5 — Redis Cache-Aside hit/miss/versioned invalidation in taskS
   assert.equal(secondScan.scannedCount, 1);
   assert.equal(secondScan.createdCount, 0);
   assert.equal(secondScan.notifications.length, 0);
+  assert.equal(notificationsDb.length, 1);
+
+  // Even after user marks the reminder as read, re-scanning still does NOT recreate duplicate
+  await notificationService.markRead('5', '1');
+  const thirdScanAfterRead = await notificationService.generateDeadlineReminders('5', { withinHours: 24 });
+  assert.equal(thirdScanAfterRead.createdCount, 0);
   assert.equal(notificationsDb.length, 1);
 });

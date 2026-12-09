@@ -52,6 +52,14 @@ function createRepository(overrides = {}) {
     async findById(id) {
       return rows.find(row => String(row.id) === String(id)) || null;
     },
+    async deleteByIdAndOwner(id, userId) {
+      const idx = rows.findIndex(
+        row => String(row.id) === String(id) && String(row.user_id) === String(userId)
+      );
+      if (idx === -1) return false;
+      rows.splice(idx, 1);
+      return true;
+    },
     async setBookmark() {},
     ...overrides
   };
@@ -245,4 +253,74 @@ test('Document service stores a PPTX and external HTTPS link without local files
     }),
     error => error.code === 'RESOURCE_CONFLICT' && error.status === 400
   );
+});
+
+test('Document service caches filters for 300s, blocks non-owner delete, and deletes physical file + invalidates cache for owner', async t => {
+  const storageDirectory = await createStorageDirectory(t);
+  const repository = createRepository();
+  const cacheStore = new Map();
+  let filterDbCalls = 0;
+  repository.findDocumentFilters = async () => {
+    filterDbCalls += 1;
+    return {
+      universities: ['NTTU'],
+      academicYears: ['2025-2026'],
+      subjects: [{ code: 'IT3020', name: 'Lập trình Web' }]
+    };
+  };
+  const redisClient = {
+    isReady: true,
+    async get(key) {
+      return cacheStore.has(key) ? cacheStore.get(key) : null;
+    },
+    async setEx(key, ttl, value) {
+      assert.equal(ttl, 300);
+      cacheStore.set(key, value);
+    },
+    async del(key) {
+      cacheStore.delete(key);
+    }
+  };
+
+  const service = createDocumentService({ repository, redisClient, storageDirectory });
+
+  // Cache MISS then HIT
+  await service.getDocumentFilters();
+  await service.getDocumentFilters();
+  assert.equal(filterDbCalls, 1);
+
+  // Creating a document invalidates filters cache
+  const created = await service.createDocument('17', {
+    subjectCode: 'IT3020',
+    subjectName: 'Lập trình Web',
+    title: 'Đề thi cuối kỳ',
+    university: 'NTTU',
+    academicYear: '2025-2026',
+    category: 'past_exams'
+  }, {
+    originalname: 'de-thi.pdf',
+    mimetype: 'application/pdf',
+    size: 14,
+    buffer: Buffer.from('%PDF-1.7 exam!')
+  });
+  assert.equal(cacheStore.size, 0);
+  assert.equal((await fs.readdir(storageDirectory)).length, 1);
+
+  // Re-populate cache
+  await service.getDocumentFilters();
+  assert.equal(filterDbCalls, 2);
+  assert.equal(cacheStore.size, 1);
+
+  // Non-owner cannot delete (403 FORBIDDEN)
+  await assert.rejects(
+    () => service.deleteDocument('99', created.id),
+    err => err.status === 403 && err.code === 'FORBIDDEN'
+  );
+  assert.equal((await fs.readdir(storageDirectory)).length, 1);
+
+  // Owner deletes document -> removes physical file and invalidates filters cache
+  const deletedRes = await service.deleteDocument('17', created.id);
+  assert.deepEqual(deletedRes, { id: 'doc_1', deleted: true });
+  assert.equal((await fs.readdir(storageDirectory)).length, 0);
+  assert.equal(cacheStore.size, 0);
 });

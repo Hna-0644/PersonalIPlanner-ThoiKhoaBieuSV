@@ -405,8 +405,11 @@ test('schedule application validates and persists events in one transaction', as
     redisClient: {
       async incr(key) {
         assert.equal(committed, true);
-        assert.equal(key, 'schedule:events:version:5');
-        operations.push('incr');
+        assert.ok(
+          key === 'schedule:events:version:5' || key === 'notifications:list:version:5',
+          `Unexpected version key: ${key}`
+        );
+        operations.push(`incr:${key}`);
         return 1;
       },
       async del(key) {
@@ -429,7 +432,13 @@ test('schedule application validates and persists events in one transaction', as
   assert.equal(result.events.length, 1);
   assert.equal(result.events[0].id, 'sch_82');
   assert.ok(statements.some(sql => sql.includes('INSERT INTO scheduled_events')));
-  assert.deepEqual(operations, ['commit', 'incr', 'del:schedule:events:5:0']);
+  assert.deepEqual(operations, [
+    'commit',
+    'incr:schedule:events:version:5',
+    'del:schedule:events:5:0',
+    'incr:notifications:list:version:5',
+    'del:notifications:list:5:0'
+  ]);
 });
 
 test('failed schedule application does not invalidate the event cache', async () => {

@@ -96,7 +96,7 @@ function createCommunityRepository({ pool }) {
                   COALESCE(AVG(attendance_required) * 100, 0) AS attendance_rate
            FROM course_reviews
            JOIN users u ON u.id = course_reviews.user_id
-           WHERE course_reviews.subject_id = ? AND TRIM(u.university) = ?`,
+           WHERE course_reviews.subject_id = ? AND u.university = ?`,
           [subjectId, normalizedUniversity]
         )
       : await pool.execute(
@@ -118,7 +118,7 @@ function createCommunityRepository({ pool }) {
     const normalizedUniversity = university ? String(university).trim() : '';
     const [countRows] = normalizedUniversity
       ? await pool.execute(
-          'SELECT COUNT(*) AS total FROM course_reviews LEFT JOIN users u ON u.id = course_reviews.user_id WHERE course_reviews.subject_id = ? AND TRIM(u.university) = ?',
+          'SELECT COUNT(*) AS total FROM course_reviews LEFT JOIN users u ON u.id = course_reviews.user_id WHERE course_reviews.subject_id = ? AND u.university = ?',
           [subjectId, normalizedUniversity]
         )
       : await pool.execute(
@@ -130,7 +130,7 @@ function createCommunityRepository({ pool }) {
           `SELECT ${REVIEW_COLUMNS}
            FROM course_reviews
            LEFT JOIN users u ON u.id = course_reviews.user_id
-           WHERE course_reviews.subject_id = ? AND TRIM(u.university) = ?
+           WHERE course_reviews.subject_id = ? AND u.university = ?
            ORDER BY course_reviews.created_at DESC, course_reviews.id DESC
            LIMIT ? OFFSET ?`,
           [subjectId, normalizedUniversity, String(limit), String(offset)]
@@ -216,14 +216,65 @@ function createCommunityRepository({ pool }) {
     return { rows, total: Number(countRows[0]?.total || 0) };
   }
 
+  async function verifyClassSubjectEligibility(connection, userId, classCode, subjectId) {
+    const normalizedCode = String(classCode || '').trim().toUpperCase();
+
+    const [targetSubjects] = await connection.execute(
+      `SELECT id, course_code, subject_name
+       FROM subjects
+       WHERE id = ?
+       LIMIT 1`,
+      [subjectId]
+    );
+    if (!targetSubjects[0]) {
+      throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy môn học.');
+    }
+
+    const [conflictingSubjects] = await connection.execute(
+      `SELECT id, course_code
+       FROM subjects
+       WHERE id <> ?
+         AND (
+           UPPER(TRIM(course_code)) = ?
+           OR ? LIKE CONCAT(UPPER(TRIM(course_code)), '.%')
+           OR ? LIKE CONCAT(UPPER(TRIM(course_code)), '-%')
+           OR ? LIKE CONCAT(UPPER(TRIM(course_code)), '_%')
+         )
+       LIMIT 1`,
+      [subjectId, normalizedCode, normalizedCode, normalizedCode, normalizedCode]
+    );
+    if (conflictingSubjects[0]) {
+      throw new AppError(
+        409,
+        'CLASS_SUBJECT_CONFLICT',
+        `Mã lớp ${normalizedCode} thuộc học phần ${conflictingSubjects[0].course_code}, không khớp với môn học đã chọn.`
+      );
+    }
+
+    const [conflictingTimetableClasses] = await connection.execute(
+      `SELECT s.id AS matched_subject_id, s.course_code
+       FROM classes c
+       INNER JOIN subjects s
+         ON LOWER(TRIM(c.title)) = LOWER(TRIM(s.subject_name))
+       WHERE UPPER(TRIM(c.code)) = ?
+         AND s.id <> ?
+       ORDER BY (c.user_id = ?) DESC
+       LIMIT 1`,
+      [normalizedCode, subjectId, userId]
+    );
+    if (conflictingTimetableClasses[0]) {
+      throw new AppError(
+        409,
+        'CLASS_SUBJECT_CONFLICT',
+        'Mã lớp trong thời khóa biểu đang gắn với một môn học khác.'
+      );
+    }
+  }
+
   async function createPost(userId, classCode, input) {
     return withTransaction(pool, 'create post', async connection => {
-      await connection.execute(
-        `INSERT INTO class_sections (class_code, subject_id)
-         VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE class_code = VALUES(class_code)`,
-        [classCode, input.subjectId]
-      );
+      await verifyClassSubjectEligibility(connection, userId, classCode, input.subjectId);
+
       const [sectionRows] = await connection.execute(
         `SELECT subject_id
          FROM class_sections
@@ -231,11 +282,30 @@ function createCommunityRepository({ pool }) {
          FOR UPDATE`,
         [classCode]
       );
+
       if (!sectionRows[0]) {
-        throw new Error('Class section was not available after insert.');
-      }
-      if (String(sectionRows[0].subject_id) !== String(input.subjectId)) {
-        throw new AppError(409, 'CLASS_SUBJECT_CONFLICT', 'Mã lớp này đã gắn với môn học khác.');
+        await connection.execute(
+          `INSERT INTO class_sections (class_code, subject_id)
+           VALUES (?, ?)`,
+          [classCode, input.subjectId]
+        );
+      } else if (String(sectionRows[0].subject_id) !== String(input.subjectId)) {
+        const [postCountRows] = await connection.execute(
+          `SELECT COUNT(*) AS total
+           FROM class_posts
+           WHERE class_code = ?`,
+          [classCode]
+        );
+        const activePostCount = Number(postCountRows[0]?.total || 0);
+        if (activePostCount > 0) {
+          throw new AppError(409, 'CLASS_SUBJECT_CONFLICT', 'Mã lớp này đã gắn với môn học khác.');
+        }
+        await connection.execute(
+          `UPDATE class_sections
+           SET subject_id = ?
+           WHERE class_code = ?`,
+          [input.subjectId, classCode]
+        );
       }
 
       const [result] = await connection.execute(
@@ -275,7 +345,18 @@ function createCommunityRepository({ pool }) {
          WHERE id = ? AND user_id = ?`,
         [postId, userId]
       );
-      return result.affectedRows > 0 ? rows[0].class_code : null;
+      if (result.affectedRows > 0) {
+        await connection.execute(
+          `DELETE FROM class_sections
+           WHERE class_code = ?
+             AND NOT EXISTS (
+               SELECT 1 FROM class_posts WHERE class_posts.class_code = class_sections.class_code
+             )`,
+          [rows[0].class_code]
+        );
+        return rows[0].class_code;
+      }
+      return null;
     });
   }
 

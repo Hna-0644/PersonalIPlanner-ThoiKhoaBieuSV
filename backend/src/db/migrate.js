@@ -66,7 +66,11 @@ async function migrate(customConfig = null) {
             (err.code === 'ER_DUP_KEYNAME' ||
               err.errno === 1061 ||
               err.code === 'ER_DUP_FIELDNAME' ||
-              err.errno === 1060)
+              err.errno === 1060 ||
+              err.code === 'ER_CANT_DROP_FIELD_OR_KEY' ||
+              err.errno === 1091 ||
+              err.code === 'ER_FK_DUP_NAME' ||
+              err.errno === 1826)
           ) {
             continue;
           }

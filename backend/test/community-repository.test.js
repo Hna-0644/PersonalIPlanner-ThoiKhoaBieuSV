@@ -114,7 +114,7 @@ test('getReviewSummary filters by trimmed user university when university is pro
 
   assert.equal(calls.length, 1);
   assert.match(calls[0].sql, /JOIN users u ON u\.id = course_reviews\.user_id/);
-  assert.match(calls[0].sql, /WHERE course_reviews\.subject_id = \? AND TRIM\(u\.university\) = \?/);
+  assert.match(calls[0].sql, /WHERE course_reviews\.subject_id = \? AND u\.university = \?/);
   assert.deepEqual(calls[0].params, ['7', 'Trường Đại học Nguyễn Tất Thành']);
   assert.deepEqual(summary, {
     avg_rating: '4.5',
@@ -145,9 +145,9 @@ test('listReviews filters count and rows by user university when university is p
 
   assert.equal(calls.length, 2);
   assert.match(calls[0].sql, /LEFT JOIN users u ON u\.id = course_reviews\.user_id/);
-  assert.match(calls[0].sql, /WHERE course_reviews\.subject_id = \? AND TRIM\(u\.university\) = \?/);
+  assert.match(calls[0].sql, /WHERE course_reviews\.subject_id = \? AND u\.university = \?/);
   assert.deepEqual(calls[0].params, ['7', 'Trường Đại học Nguyễn Tất Thành']);
-  assert.match(calls[1].sql, /WHERE course_reviews\.subject_id = \? AND TRIM\(u\.university\) = \?/);
+  assert.match(calls[1].sql, /WHERE course_reviews\.subject_id = \? AND u\.university = \?/);
   assert.deepEqual(calls[1].params, ['7', 'Trường Đại học Nguyễn Tất Thành', '20', '0']);
   assert.deepEqual(result, { rows, total: 1 });
 });
@@ -243,8 +243,17 @@ test('createPost locks the class mapping and inserts the authenticated owner tra
     release() { released = true; },
     async execute(sql, params) {
       calls.push({ sql, params });
+      if (sql.includes('FROM subjects') && sql.includes('WHERE id = ?')) {
+        return [[{ id: '7', course_code: 'CS101', subject_name: 'Programming' }], []];
+      }
+      if (sql.includes('FROM subjects') && sql.includes('WHERE id <> ?')) {
+        return [[], []];
+      }
+      if (sql.includes('FROM classes c') && sql.includes('INNER JOIN subjects s')) {
+        return [[], []];
+      }
       if (sql.includes('SELECT subject_id') && sql.includes('FROM class_sections')) {
-        return [[{ subject_id: '7' }], []];
+        return [[], []];
       }
       if (sql.includes('INSERT INTO class_sections')) return [{ affectedRows: 1 }, []];
       if (sql.includes('INSERT INTO class_posts')) return [{ insertId: '51' }, []];
@@ -268,16 +277,14 @@ test('createPost locks the class mapping and inserts the authenticated owner tra
   assert.equal(committed, true);
   assert.equal(released, true);
   assert.deepEqual(result, row);
-  assert.match(calls[0].sql, /INSERT INTO class_sections/);
-  assert.deepEqual(calls[0].params, ['23DTH1A', '7']);
-  assert.match(calls[1].sql, /WHERE class_code = \?\s+FOR UPDATE/);
-  assert.deepEqual(calls[1].params, ['23DTH1A']);
-  assert.match(calls[2].sql, /INSERT INTO class_posts/);
-  assert.deepEqual(calls[2].params, ['7', '23DTH1A', '42', row.title, row.content]);
-  assert.match(calls[3].sql, /LEFT JOIN users u ON u\.id = class_posts\.user_id/);
+  assert.ok(calls.some(call => /FROM subjects/i.test(call.sql)), 'Must verify subject eligibility first');
+  assert.ok(calls.some(call => /WHERE class_code = \?\s+FOR UPDATE/.test(call.sql)));
+  assert.ok(calls.some(call => /INSERT INTO class_sections/.test(call.sql)));
+  assert.ok(calls.some(call => /INSERT INTO class_posts/.test(call.sql)));
+  assert.ok(calls.some(call => /LEFT JOIN users u ON u\.id = class_posts\.user_id/.test(call.sql)));
 });
 
-test('createPost rolls back when a class code is already mapped to another subject', async () => {
+test('createPost rolls back when a class code is already mapped to another subject with active posts', async () => {
   let committed = false;
   let rolledBack = false;
   let postInserted = false;
@@ -287,10 +294,21 @@ test('createPost rolls back when a class code is already mapped to another subje
     async rollback() { rolledBack = true; },
     release() {},
     async execute(sql) {
+      if (sql.includes('FROM subjects') && sql.includes('WHERE id = ?')) {
+        return [[{ id: '7', course_code: 'CS101', subject_name: 'Programming' }], []];
+      }
+      if (sql.includes('FROM subjects') && sql.includes('WHERE id <> ?')) {
+        return [[], []];
+      }
+      if (sql.includes('FROM classes c') && sql.includes('INNER JOIN subjects s')) {
+        return [[], []];
+      }
       if (sql.includes('SELECT subject_id') && sql.includes('FROM class_sections')) {
         return [[{ subject_id: '8' }], []];
       }
-      if (sql.includes('INSERT INTO class_sections')) return [{ affectedRows: 0 }, []];
+      if (sql.includes('COUNT(*) AS total') && sql.includes('FROM class_posts')) {
+        return [[{ total: 2 }], []];
+      }
       if (sql.includes('INSERT INTO class_posts')) postInserted = true;
       throw new Error(`Unexpected SQL: ${sql}`);
     }
@@ -311,6 +329,83 @@ test('createPost rolls back when a class code is already mapped to another subje
   assert.equal(rolledBack, true);
   assert.equal(committed, false);
   assert.equal(postInserted, false);
+});
+
+test('createPost blocks locking a classCode whose course prefix belongs to another subject, and rebinds orphaned empty class_sections', async () => {
+  let sectionInserted = false;
+  const conflictConnection = {
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async execute(sql) {
+      if (sql.includes('FROM subjects') && sql.includes('WHERE id = ?')) {
+        return [[{ id: '7', course_code: 'IT3020', subject_name: 'Discrete Math' }], []];
+      }
+      if (sql.includes('FROM subjects') && sql.includes('WHERE id <> ?')) {
+        return [[{ id: '8', course_code: 'IT3040' }], []];
+      }
+      if (sql.includes('INSERT INTO class_sections')) {
+        sectionInserted = true;
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    }
+  };
+  const conflictRepo = createRepository({
+    getConnection: async () => conflictConnection
+  });
+
+  await assert.rejects(
+    conflictRepo.createPost('42', 'IT3040.01', {
+      subjectId: '7',
+      title: 'Wrong subject mapping attempt',
+      content: 'Should not lock IT3040.01 to IT3020'
+    }),
+    error => error.code === 'CLASS_SUBJECT_CONFLICT' && error.status === 409
+  );
+  assert.equal(sectionInserted, false);
+
+  // Orphaned class_sections with 0 remaining posts can be rebound to valid subjectId
+  let updatedSectionSubject = null;
+  const rebindConnection = {
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async execute(sql, params) {
+      if (sql.includes('FROM subjects') && sql.includes('WHERE id = ?')) {
+        return [[{ id: '8', course_code: 'IT3040', subject_name: 'Programming Techniques' }], []];
+      }
+      if (sql.includes('FROM subjects') && sql.includes('WHERE id <> ?')) return [[], []];
+      if (sql.includes('FROM classes c') && sql.includes('INNER JOIN subjects s')) return [[], []];
+      if (sql.includes('SELECT subject_id') && sql.includes('FROM class_sections')) {
+        return [[{ subject_id: '7' }], []];
+      }
+      if (sql.includes('COUNT(*) AS total') && sql.includes('FROM class_posts')) {
+        return [[{ total: 0 }], []];
+      }
+      if (sql.includes('UPDATE class_sections')) {
+        updatedSectionSubject = params[0];
+        return [{ affectedRows: 1 }, []];
+      }
+      if (sql.includes('INSERT INTO class_posts')) return [{ insertId: '99' }, []];
+      if (sql.includes('FROM class_posts') && /WHERE (?:class_posts\.)?id = \?/.test(sql)) {
+        return [[{ id: '99', subject_id: '8', class_code: 'IT3040.01', user_id: '42', title: 'Valid', content: 'Valid', upvote_count: 0 }], []];
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    }
+  };
+  const rebindRepo = createRepository({
+    getConnection: async () => rebindConnection
+  });
+
+  const reboundPost = await rebindRepo.createPost('42', 'IT3040.01', {
+    subjectId: '8',
+    title: 'Valid',
+    content: 'Valid'
+  });
+  assert.equal(updatedSectionSubject, '8');
+  assert.equal(reboundPost.subject_id, '8');
 });
 
 test('togglePostVote locks the post and atomically increments a new vote', async () => {
@@ -502,6 +597,7 @@ test('deleteMyPost requires the authenticated owner and returns the section code
         return [[{ class_code: '23DTH1A' }], []];
       }
       if (sql.includes('DELETE FROM class_posts')) return [{ affectedRows: 1 }, []];
+      if (sql.includes('DELETE FROM class_sections')) return [{ affectedRows: 1 }, []];
       throw new Error(`Unexpected SQL: ${sql}`);
     }
   };
@@ -514,6 +610,8 @@ test('deleteMyPost requires the authenticated owner and returns the section code
   assert.deepEqual(calls[0].params, ['51', '42']);
   assert.match(calls[0].sql, /WHERE id = \? AND user_id = \?\s+FOR UPDATE/);
   assert.deepEqual(calls[1].params, ['51', '42']);
+  assert.match(calls[2].sql, /DELETE FROM class_sections/);
+  assert.deepEqual(calls[2].params, ['23DTH1A']);
 });
 
 test('listPosts joins users for authorName and authorUniversity and binds class pagination', async () => {

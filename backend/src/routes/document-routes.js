@@ -85,6 +85,12 @@ function createDocumentRouter(documentService, authenticate, options = {}) {
     validate(documentIdParamsSchema, 'params'),
     controller.downloadDocument
   );
+  router.delete(
+    '/:id',
+    authenticate,
+    validate(documentIdParamsSchema, 'params'),
+    controller.deleteDocument
+  );
 
   return router;
 }

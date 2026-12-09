@@ -36,14 +36,26 @@ async function markAllNotificationsRead(pool, userId) {
 async function createReminderNotificationIfNotExists(
   pool,
   userId,
-  { type = 'urgent', title, message, scheduledAt = null, deliveryStatus = 'scheduled' }
+  {
+    taskId = null,
+    type = 'urgent',
+    title,
+    message,
+    scheduledAt = null,
+    deliveryStatus = 'scheduled'
+  }
 ) {
+  const normalizedTaskId = taskId !== undefined && taskId !== null ? taskId : null;
   const [existingRows] = await pool.execute(
-    `SELECT id, type, title, message, read_at, scheduled_at, delivery_status, created_at
+    `SELECT id, task_id, type, title, message, read_at, scheduled_at, delivery_status, created_at
      FROM notifications
-     WHERE user_id = ? AND read_at IS NULL AND title = ? AND message = ?
+     WHERE user_id = ?
+       AND (
+         (? IS NOT NULL AND task_id = ?)
+         OR (title = ? AND message = ?)
+       )
      LIMIT 1`,
-    [userId, title, message]
+    [userId, normalizedTaskId, normalizedTaskId, title, message]
   );
   if (existingRows[0]) {
     return { created: false, notification: existingRows[0] };
@@ -51,13 +63,13 @@ async function createReminderNotificationIfNotExists(
 
   const scheduledSql = scheduledAt ? toSqlUtcString(scheduledAt) : toSqlUtcString(nowUtc());
   const [result] = await pool.execute(
-    `INSERT INTO notifications (user_id, type, title, message, scheduled_at, delivery_status)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [userId, type, title, message, scheduledSql, deliveryStatus]
+    `INSERT INTO notifications (user_id, task_id, type, title, message, scheduled_at, delivery_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [userId, normalizedTaskId, type, title, message, scheduledSql, deliveryStatus]
   );
 
   const [insertedRows] = await pool.execute(
-    `SELECT id, type, title, message, read_at, scheduled_at, delivery_status, created_at
+    `SELECT id, task_id, type, title, message, read_at, scheduled_at, delivery_status, created_at
      FROM notifications
      WHERE id = ? AND user_id = ?
      LIMIT 1`,
@@ -68,6 +80,7 @@ async function createReminderNotificationIfNotExists(
     created: true,
     notification: insertedRows[0] || {
       id: result.insertId,
+      task_id: normalizedTaskId,
       type,
       title,
       message,

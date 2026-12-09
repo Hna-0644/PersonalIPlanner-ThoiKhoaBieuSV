@@ -10,11 +10,11 @@ async function start() {
   await migrate(config);
   const pool = createDatabase(config);
   await pool.query('SELECT 1');
+  await redisClient.connectRedis();
   const app = createApp({ pool, config, redisClient });
   const server = app.listen(config.PORT, () => {
     console.log(`PersonalPlanner API listening on http://localhost:${config.PORT}`);
   });
-  await redisClient.connectRedis();
 
   const shutdown = async signal => {
     console.log(`Received ${signal}; shutting down.`);

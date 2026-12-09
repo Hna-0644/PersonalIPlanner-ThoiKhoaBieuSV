@@ -16,7 +16,7 @@ function createRedisClient(config = process.env) {
     disableOfflineQueue: true,
     socket: {
       connectTimeout: 2500,
-      reconnectStrategy: false
+      reconnectStrategy: retries => Math.min(retries * 100, 3000)
     }
   });
 
@@ -38,10 +38,19 @@ function createRedisClient(config = process.env) {
 
 const redisClient = createRedisClient();
 
-async function connectRedis(client = redisClient) {
+async function connectRedis(client = redisClient, { startupTimeoutMs = 2800 } = {}) {
   try {
     if (!client.isOpen) {
-      await client.connect();
+      const connectPromise = client.connect().catch(() => {});
+      let timer = null;
+      await Promise.race([
+        connectPromise,
+        new Promise(resolve => {
+          timer = setTimeout(resolve, startupTimeoutMs);
+          if (typeof timer.unref === 'function') timer.unref();
+        })
+      ]);
+      if (timer) clearTimeout(timer);
     }
   } catch {
     // Đã xử lý cảnh báo ở sự kiện 'error', hệ thống tiếp tục chạy bình thường với MySQL
@@ -52,7 +61,13 @@ async function connectRedis(client = redisClient) {
 async function closeRedis(client = redisClient) {
   try {
     if (client && client.isOpen) {
-      await client.quit();
+      if (client.isReady && typeof client.quit === 'function') {
+        await client.quit();
+      } else if (typeof client.destroy === 'function') {
+        client.destroy();
+      } else if (typeof client.disconnect === 'function') {
+        await client.disconnect();
+      }
     }
   } catch {
     // ignore

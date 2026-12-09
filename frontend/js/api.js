@@ -53,6 +53,9 @@ const ApiService = {
   isAuthenticated() {
     return window.AuthService ? AuthService.isAuthenticated() : !!this.getToken();
   },
+  isMockMode() {
+    return Boolean(API_CONFIG.USE_MOCK || String(this.getToken()).endsWith('.local_sig'));
+  },
 
   async request(endpoint, options = {}) {
     const url = `${API_CONFIG.BASE_URL}${endpoint}`;
@@ -142,6 +145,14 @@ const ApiService = {
       silent: options.silent
     });
     if (!res) throw new Error('Đăng nhập bằng tài khoản máy chủ để đăng tài liệu.');
+    return res && res.data ? res.data : res;
+  },
+  async deleteStudyDocument(id, options = {}) {
+    const res = await this.request(`/documents/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      silent: options.silent
+    });
+    if (!res) throw new Error('Đăng nhập bằng tài khoản máy chủ để xóa tài liệu.');
     return res && res.data ? res.data : res;
   },
   async downloadStudyDocument(id, options = {}) {
@@ -373,6 +384,10 @@ const ApiService = {
     const res = await this.request('/notifications', { silent: options.silent });
     return res && res.data ? res.data : res;
   },
+  async getStatisticsSummary(options = {}) {
+    const res = await this.request('/statistics/summary', { silent: options.silent });
+    return res && res.data ? res.data : res;
+  },
   async scanDeadlineReminders(withinHours = 24, options = {}) {
     const res = await this.request('/notifications/reminders/scan', {
       method: 'POST',
@@ -395,7 +410,23 @@ const ApiService = {
     });
     return res && res.data ? res.data : res;
   },
-  async scanScheduleFromImage(imageFileOrBase64) {
+  resolveUserPeriodFormat() {
+    if (!window.AppStore || typeof AppStore.getUser !== 'function') {
+      return undefined;
+    }
+    const user = AppStore.getUser();
+    const uni = String((user && user.university) || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+    if (!uni) return undefined;
+    if (uni === 'nttu' || uni.includes('nguyentatthanh')) {
+      return 'nttu';
+    }
+    return 'standard';
+  },
+  async scanScheduleFromImage(imageFileOrBase64, options = {}) {
     const normalizeItem = (c, idx = 0) => {
       const palette = ['#0d7480', '#1d5bd6', '#1f3038', '#0f7d45'];
       let dayOfWeek = c.dayOfWeek;
@@ -436,10 +467,19 @@ const ApiService = {
       };
     };
 
+    const explicitFormat =
+      typeof options === 'string'
+        ? options
+        : (options && options.periodFormat ? options.periodFormat : undefined);
+    const resolvedPeriodFormat = explicitFormat || this.resolveUserPeriodFormat();
+    const requestPayload = resolvedPeriodFormat
+      ? { image: imageFileOrBase64, periodFormat: resolvedPeriodFormat }
+      : { image: imageFileOrBase64 };
+
     try {
       const res = await this.request('/ai/scan-schedule', {
         method: 'POST',
-        body: JSON.stringify({ image: imageFileOrBase64 }),
+        body: JSON.stringify(requestPayload),
         skipErrorModal: true
       });
       const data = res && res.data ? res.data : res;

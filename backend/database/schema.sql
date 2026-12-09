@@ -1,6 +1,6 @@
 -- =====================================================================
 -- PersonalPlanner - MySQL Database Schema
--- Đồng bộ 100% với migrations 001 -> 010 và migrate.js
+-- Đồng bộ 100% với migrations 001 -> 011 và migrate.js
 -- =====================================================================
 
 CREATE DATABASE IF NOT EXISTS `personal_planner`
@@ -49,7 +49,8 @@ CREATE TABLE `users` (
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_users_email` (`email`)
+  UNIQUE KEY `uq_users_email` (`email`),
+  KEY `ix_users_university` (`university`(100))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- =====================================================================
@@ -106,7 +107,6 @@ CREATE TABLE `classes` (
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
-  KEY `ix_classes_user_weekday` (`user_id`, `day_of_week`),
   INDEX `idx_classes_user_day_time` (`user_id`, `day_of_week`, `start_time`),
   KEY `ix_classes_subject_id` (`subject_id`),
   CONSTRAINT `fk_classes_user` FOREIGN KEY (`user_id`)
@@ -176,6 +176,7 @@ CREATE TABLE `scheduled_events` (
 CREATE TABLE `notifications` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `user_id` BIGINT UNSIGNED NOT NULL,
+  `task_id` BIGINT UNSIGNED NULL,
   `type` ENUM('urgent', 'info', 'success') NOT NULL DEFAULT 'info',
   `title` VARCHAR(200) NOT NULL,
   `message` TEXT NOT NULL,
@@ -185,31 +186,16 @@ CREATE TABLE `notifications` (
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   KEY `ix_notifications_user_created` (`user_id`, `created_at`),
+  KEY `ix_notifications_user_task` (`user_id`, `task_id`),
   INDEX `idx_notifications_user_read` (`user_id`, `read_at`, `created_at`),
   CONSTRAINT `fk_notifications_user` FOREIGN KEY (`user_id`)
-    REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
+    REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT `fk_notifications_task` FOREIGN KEY (`task_id`)
+    REFERENCES `tasks` (`id`) ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 -- =====================================================================
--- 8. BẢNG REFRESH_TOKENS (Quản lý phiên đăng nhập JWT)
--- =====================================================================
-CREATE TABLE `refresh_tokens` (
-  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `user_id` BIGINT UNSIGNED NOT NULL,
-  `token` VARCHAR(255) NOT NULL,
-  `expires_at` DATETIME(3) NOT NULL,
-  `revoked` BOOLEAN NOT NULL DEFAULT FALSE,
-  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_refresh_token` (`token`),
-  INDEX `idx_refresh_lookup` (`token`, `revoked`),
-  INDEX `idx_refresh_user` (`user_id`, `expires_at`),
-  CONSTRAINT `fk_refresh_user` FOREIGN KEY (`user_id`)
-    REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
--- =====================================================================
--- 9. BẢNG WORK_SCHEDULES (Lịch làm việc / ca làm bán thời gian - 003)
+-- 8. BẢNG WORK_SCHEDULES (Lịch làm việc / ca làm bán thời gian - 003)
 -- =====================================================================
 CREATE TABLE `work_schedules` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -254,9 +240,14 @@ CREATE TABLE `marketplace_items` (
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
+  KEY `idx_marketplace_status_created` (`status`, `created_at` DESC),
   KEY `idx_marketplace_status_subject_created` (`status`, `subject_tag`, `created_at` DESC),
   KEY `idx_marketplace_user_status` (`user_id`, `status`),
+  KEY `ix_marketplace_subject_id` (`subject_id`),
+  FULLTEXT KEY `ft_marketplace_title_subject` (`title`, `subject_tag`),
   CONSTRAINT `fk_marketplace_items_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_marketplace_items_subject` FOREIGN KEY (`subject_id`)
+    REFERENCES `subjects` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
   CONSTRAINT `chk_marketplace_title_len` CHECK (CHAR_LENGTH(`title`) >= 5),
   CONSTRAINT `chk_marketplace_subject_tag_not_empty` CHECK (CHAR_LENGTH(TRIM(`subject_tag`)) > 0),
   CONSTRAINT `chk_marketplace_contact_not_empty` CHECK (CHAR_LENGTH(TRIM(`contact_info`)) > 0)
@@ -382,9 +373,11 @@ CREATE TABLE `study_documents` (
   `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_study_documents_storage_name` (`storage_name`),
+  KEY `ix_study_documents_created` (`created_at` DESC, `id` DESC),
   KEY `ix_study_documents_subject_created` (`subject_code`, `created_at` DESC),
   KEY `ix_study_documents_category_created` (`category`, `created_at` DESC),
   KEY `ix_study_documents_university_year` (`university`, `academic_year`),
+  FULLTEXT KEY `ft_study_documents_search` (`title`, `description`, `subject_code`, `subject_name`),
   CONSTRAINT `fk_study_documents_user`
     FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
   CONSTRAINT `chk_study_documents_title_len` CHECK (CHAR_LENGTH(`title`) >= 3),

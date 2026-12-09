@@ -855,6 +855,17 @@ function createInMemoryPool() {
     // Notifications
     if (s.includes('from notifications')) {
       const userId = Number(params[0]);
+      if (s.includes('(? is not null and task_id = ?)')) {
+        const [, taskIdParam, , title, message] = params;
+        const found = state.notifications.find(n => {
+          if (Number(n.user_id) !== userId) return false;
+          if (taskIdParam !== null && taskIdParam !== undefined && n.task_id !== null && n.task_id !== undefined) {
+            if (Number(n.task_id) === Number(taskIdParam)) return true;
+          }
+          return n.title === title && n.message === message;
+        });
+        return [found ? [found] : [], []];
+      }
       if (s.includes('where user_id = ? and read_at is null and title = ? and message = ?')) {
         const [, title, message] = params;
         const found = state.notifications.find(
@@ -881,6 +892,7 @@ function createInMemoryPool() {
         state.notifications.unshift({
           id,
           user_id: Number(userId),
+          task_id: null,
           type: 'success',
           title,
           message,
@@ -889,11 +901,26 @@ function createInMemoryPool() {
           delivery_status: 'scheduled',
           created_at: nowIso
         });
+      } else if (s.includes('task_id')) {
+        const [userId, taskId, type, title, message, scheduledAt, deliveryStatus] = params;
+        state.notifications.unshift({
+          id,
+          user_id: Number(userId),
+          task_id: taskId !== null && taskId !== undefined ? Number(taskId) : null,
+          type: type || 'info',
+          title,
+          message,
+          read_at: null,
+          scheduled_at: scheduledAt || nowIso,
+          delivery_status: deliveryStatus || 'scheduled',
+          created_at: nowIso
+        });
       } else {
         const [userId, type, title, message, scheduledAt, deliveryStatus] = params;
         state.notifications.unshift({
           id,
           user_id: Number(userId),
+          task_id: null,
           type: type || 'info',
           title,
           message,
@@ -933,6 +960,42 @@ function createInMemoryPool() {
       const subjectId = Number(params[0]);
       const sub = state.subjects.find(item => Number(item.id) === subjectId);
       return [sub ? [sub] : [], []];
+    }
+
+    if (s.includes('from subjects') && s.includes('where id <> ?')) {
+      const subjectId = Number(params[0]);
+      const normalizedCode = String(params[1] || '').trim().toUpperCase();
+      const matched = state.subjects.find(item => {
+        if (Number(item.id) === subjectId) return false;
+        const code = String(item.course_code || '').trim().toUpperCase();
+        if (!code) return false;
+        return (
+          normalizedCode === code ||
+          normalizedCode.startsWith(`${code}.`) ||
+          normalizedCode.startsWith(`${code}-`) ||
+          normalizedCode.startsWith(`${code}_`)
+        );
+      });
+      return [matched ? [matched] : [], []];
+    }
+
+    if (s.includes('from classes c') && s.includes('inner join subjects s')) {
+      const normalizedCode = String(params[0] || '').trim().toUpperCase();
+      const subjectId = Number(params[1]);
+      const userId = Number(params[2]);
+      const matchingClasses = state.classes
+        .filter(c => String(c.code || '').trim().toUpperCase() === normalizedCode)
+        .sort((a, b) => Number(Number(b.user_id) === userId) - Number(Number(a.user_id) === userId));
+      for (const cls of matchingClasses) {
+        const clsTitle = String(cls.title || '').trim().toLowerCase();
+        const sub = state.subjects.find(
+          item => Number(item.id) !== subjectId && String(item.subject_name || '').trim().toLowerCase() === clsTitle
+        );
+        if (sub) {
+          return [[{ matched_subject_id: sub.id, course_code: sub.course_code }], []];
+        }
+      }
+      return [[], []];
     }
 
     if (s.includes('avg(rating) as avg_rating') && s.includes('from course_reviews')) {
@@ -991,7 +1054,7 @@ function createInMemoryPool() {
         return [[{ ...found, author_name: u?.full_name || 'Sinh viên', author_university: u?.university || null }], []];
       }
       const subjectId = Number(params[0]);
-      const hasUni = s.includes('trim(u.university) = ?');
+      const hasUni = s.includes('u.university = ?') || s.includes('trim(u.university) = ?');
       const uniFilter = hasUni ? String(params[1]).trim() : null;
       const limit = Number(params[hasUni ? 2 : 1] || 20);
       const offset = Number(params[hasUni ? 3 : 2] || 0);
@@ -1061,6 +1124,25 @@ function createInMemoryPool() {
         });
       }
       return [{ affectedRows: 1 }, []];
+    }
+
+    if (s.startsWith('update class_sections')) {
+      const [subjectId, classCode] = params;
+      const found = state.class_sections.find(cs => cs.class_code === String(classCode));
+      if (found) {
+        found.subject_id = Number(subjectId);
+        return [{ affectedRows: 1 }, []];
+      }
+      return [{ affectedRows: 0 }, []];
+    }
+
+    if (s.startsWith('delete from class_sections')) {
+      const classCode = String(params[0]);
+      const hasPosts = state.class_posts.some(p => p.class_code === classCode);
+      if (hasPosts) return [{ affectedRows: 0 }, []];
+      const before = state.class_sections.length;
+      state.class_sections = state.class_sections.filter(cs => cs.class_code !== classCode);
+      return [{ affectedRows: before - state.class_sections.length }, []];
     }
 
     if (s.includes('from class_sections where class_code =')) {
@@ -1301,7 +1383,10 @@ function createInMemoryPool() {
     }
 
     // Study Documents & Bookmarks
-    if (s.includes('select distinct coalesce') && s.includes('from study_documents')) {
+    if (
+      (s.includes('select distinct coalesce') || s.includes('as doc_universities')) &&
+      s.includes('from study_documents')
+    ) {
       const universities = [...new Set(
         state.study_documents
           .map(d => d.university || getUser(d.user_id)?.university)
@@ -1324,6 +1409,21 @@ function createInMemoryPool() {
       return [rows, []];
     }
 
+    if (s.startsWith('delete from study_documents')) {
+      const [docId, userId] = params.map(Number);
+      const before = state.study_documents.length;
+      state.study_documents = state.study_documents.filter(
+        d => !(Number(d.id) === docId && Number(d.user_id) === userId)
+      );
+      const deletedCount = before - state.study_documents.length;
+      if (deletedCount > 0) {
+        state.study_document_bookmarks = state.study_document_bookmarks.filter(
+          b => Number(b.document_id) !== docId
+        );
+      }
+      return [{ affectedRows: deletedCount }, []];
+    }
+
     if (s.includes('from study_documents d')) {
       if (s.includes('where d.id = ?')) {
         const docId = Number(params[0]);
@@ -1336,12 +1436,20 @@ function createInMemoryPool() {
       let idx = isCount ? 0 : 1;
 
       const filterSubjectCode = s.includes('d.subject_code = ?') ? params[idx++] : null;
-      const filterUniversity = s.includes('coalesce(nullif(trim(d.university)') ? params[idx++] : null;
+      let filterUniversity = null;
+      if (s.includes('d.university = ? or (d.university is null and u.university = ?)')) {
+        filterUniversity = params[idx];
+        idx += 2;
+      } else if (s.includes('coalesce(nullif(trim(d.university)')) {
+        filterUniversity = params[idx++];
+      }
       const filterAcademicYear = s.includes('d.academic_year = ?') ? params[idx++] : null;
       const filterStudentYear = s.includes('u.student_year = ?') ? Number(params[idx++]) : null;
       const filterCategory = s.includes('d.category = ?') ? params[idx++] : null;
       let filterKeyword = null;
-      if (s.includes('d.title like ?')) {
+      if (s.includes('match(d.title, d.description, d.subject_code, d.subject_name) against')) {
+        filterKeyword = String(params[idx++] || '').replace(/[+*]/g, '').trim().toLowerCase();
+      } else if (s.includes('d.title like ?')) {
         filterKeyword = String(params[idx] || '').replace(/^%|%$/g, '').toLowerCase();
         idx += 8;
       }

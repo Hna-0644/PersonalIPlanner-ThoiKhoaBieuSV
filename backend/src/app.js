@@ -17,6 +17,7 @@ const { createAiVisionService } = require('./services/ai-vision-service');
 const { createMarketplaceService } = require('./services/marketplace-service');
 const { createDocumentService } = require('./services/document-service');
 const { createCommunityService } = require('./services/community-service');
+const { createStatisticsService } = require('./services/statistics-service');
 const { createAuthRouter } = require('./routes/auth-routes');
 const { createProfileRouter } = require('./routes/profile-routes');
 const { createClassRouter } = require('./routes/class-routes');
@@ -28,6 +29,7 @@ const { createAiRouter } = require('./routes/ai-routes');
 const { createMarketplaceRouter } = require('./routes/marketplace-routes');
 const { createDocumentRouter } = require('./routes/document-routes');
 const { createCommunityRouter } = require('./routes/community-routes');
+const { createStatisticsRouter } = require('./routes/statistics-routes');
 
 function createApp({ pool, config, redisClient }) {
   if (!pool) throw new Error('A database pool is required.');
@@ -40,7 +42,7 @@ function createApp({ pool, config, redisClient }) {
     jwtSecret: config.JWT_SECRET,
     jwtExpiresIn: config.JWT_EXPIRES_IN
   });
-  const profileService = createProfileService({ pool });
+  const profileService = createProfileService({ pool, redisClient });
   const classService = createClassService({ pool, redisClient });
   const taskService = createTaskService({ pool, redisClient });
   const workScheduleService = createWorkScheduleService({ pool, redisClient });
@@ -53,23 +55,70 @@ function createApp({ pool, config, redisClient }) {
     : path.join(__dirname, '../uploads/documents');
   const documentService = createDocumentService({
     pool,
+    redisClient,
     storageDirectory: defaultStorageDirectory
   });
   const communityService = createCommunityService({ pool, redisClient });
+  const statisticsService = createStatisticsService({ pool });
 
+  const isProduction = (config.NODE_ENV || process.env.NODE_ENV) === 'production';
   const allowedOrigins = String(config.CORS_ORIGIN || '')
     .split(',')
     .map(origin => origin.trim())
     .filter(Boolean);
 
+  const connectSrcDirectives = [
+    "'self'",
+    'https://cdn.jsdelivr.net',
+    'https://cdnjs.cloudflare.com',
+    ...(isProduction ? [] : ['http://localhost:*', 'http://127.0.0.1:*'])
+  ];
+
   app.disable('x-powered-by');
-  app.use(helmet({ contentSecurityPolicy: false }));
+  app.use(helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: [
+          "'self'",
+          "'unsafe-inline'",
+          'https://cdn.jsdelivr.net',
+          'https://cdnjs.cloudflare.com'
+        ],
+        scriptSrcAttr: ["'unsafe-inline'"],
+        styleSrc: [
+          "'self'",
+          "'unsafe-inline'",
+          'https://cdn.jsdelivr.net',
+          'https://cdnjs.cloudflare.com',
+          'https://fonts.googleapis.com'
+        ],
+        fontSrc: [
+          "'self'",
+          'https://cdn.jsdelivr.net',
+          'https://fonts.gstatic.com',
+          'data:'
+        ],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+        connectSrc: connectSrcDirectives,
+        workerSrc: [
+          "'self'",
+          'blob:',
+          'https://cdnjs.cloudflare.com',
+          'https://cdn.jsdelivr.net'
+        ],
+        frameSrc: ["'self'", 'blob:'],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"]
+      }
+    }
+  }));
   app.use(cors({
     origin(origin, callback) {
       if (
         !origin ||
         allowedOrigins.includes(origin) ||
-        /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+        (!isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
       ) {
         return callback(null, true);
       }
@@ -92,6 +141,7 @@ function createApp({ pool, config, redisClient }) {
   app.use('/api/work-schedules', createWorkScheduleRouter(workScheduleService, authenticate));
   app.use('/api/schedule', createScheduleRouter(scheduleService, authenticate));
   app.use('/api/notifications', createNotificationRouter(notificationService, authenticate));
+  app.use('/api/statistics', createStatisticsRouter(statisticsService, authenticate));
   app.use('/api/ai', createAiRouter(aiVisionService, profileService, authenticate));
   app.use('/api/marketplace', createMarketplaceRouter(marketplaceService, authenticate));
   app.use('/api/documents', createDocumentRouter(documentService, authenticate));

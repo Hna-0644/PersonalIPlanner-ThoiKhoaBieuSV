@@ -35,11 +35,11 @@ function createWorkScheduleController(workScheduleService) {
   });
 
   const updateWorkSchedule = asyncHandler(async (req, res) => {
-    res.json({ data: await workScheduleService.update(req.user.id, req.params.id, req.body) });
+    res.json({ data: await workScheduleService.update(req.user.id, req.databaseId, req.body) });
   });
 
   const deleteWorkSchedule = asyncHandler(async (req, res) => {
-    await workScheduleService.remove(req.user.id, req.params.id);
+    await workScheduleService.remove(req.user.id, req.databaseId);
     res.json({ data: { success: true } });
   });
 

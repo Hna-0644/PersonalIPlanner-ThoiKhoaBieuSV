@@ -30,26 +30,19 @@ test('document search and filters match school, academic year, subject, and lega
     limit: 12
   }, '17');
 
-  const keyword = '%Oracle%';
   assert.match(calls[0].sql, /JOIN users u ON u\.id = d\.user_id/);
-  assert.match(calls[0].sql, /COALESCE\(NULLIF\(TRIM\(d\.university\), ''\), TRIM\(u\.university\)\) = \?/);
+  assert.match(calls[0].sql, /\(d\.university = \? OR \(d\.university IS NULL AND u\.university = \?\)\)/);
   assert.match(calls[0].sql, /d\.academic_year = \?/);
   assert.match(calls[0].sql, /u\.student_year = \?/);
-  assert.match(calls[0].sql, /d\.academic_year LIKE \?/);
+  assert.match(calls[0].sql, /MATCH\(d\.title, d\.description, d\.subject_code, d\.subject_name\) AGAINST \(\? IN BOOLEAN MODE\)/);
   assert.deepEqual(calls[0].params, [
     'IT3040',
+    'Cao đẳng Thực hành FPT Polytechnic',
     'Cao đẳng Thực hành FPT Polytechnic',
     '2025-2026',
     2,
     'notes',
-    keyword,
-    keyword,
-    keyword,
-    keyword,
-    keyword,
-    keyword,
-    keyword,
-    keyword
+    '+Oracle*'
   ]);
   assert.match(calls[1].sql, /u\.university AS uploader_university/);
   assert.match(calls[1].sql, /u\.student_year AS uploader_student_year/);
@@ -57,6 +50,19 @@ test('document search and filters match school, academic year, subject, and lega
   assert.deepEqual(calls[1].params, ['17', ...calls[0].params, '12', '0']);
   assert.deepEqual(result.rows, rows);
   assert.equal(result.total, 1);
+
+  // Fallback to LIKE for short keywords (< 3 chars)
+  const shortCalls = [];
+  const shortRepo = createDocumentRepository({
+    pool: {
+      async execute(sql, params) {
+        shortCalls.push({ sql, params });
+        return shortCalls.length === 1 ? [[{ total: 0 }], []] : [[], []];
+      }
+    }
+  });
+  await shortRepo.findDocuments({ q: 'AI', page: 1, limit: 12 }, '17');
+  assert.match(shortCalls[0].sql, /d\.title LIKE \?/);
 });
 
 test('saved document listing is scoped to the current user and bookmark writes are idempotent', async () => {
@@ -100,8 +106,10 @@ test('document filters list universities and subjects represented in the library
     academicYears: ['2025-2026'],
     subjects: [{ code: 'IT3040', name: 'Cơ sở dữ liệu' }]
   });
-  assert.match(calls[0], /SELECT DISTINCT COALESCE/);
+  assert.match(calls[0], /AS doc_universities/);
+  assert.doesNotMatch(calls[0], /TRIM\(/);
   assert.match(calls[1], /SELECT DISTINCT academic_year/);
+  assert.doesNotMatch(calls[1], /TRIM\(/);
   assert.match(calls[2], /GROUP BY subject_code/);
 });
 

@@ -101,3 +101,24 @@ test('a missing API response rejects image scan instead of returning an empty su
   await assert.rejects(api.scanScheduleFromImage('data:image/jpeg;base64,dGVzdA=='), /không trả về kết quả/i);
   assert.equal(getMockScanCalls(), 0);
 });
+
+test('scanScheduleFromImage forwards periodFormat option when provided', async () => {
+  const image = 'data:image/png;base64,dGVzdA==';
+  let requestBody;
+  const { api } = loadApiService({
+    token: 'header.payload.sig',
+    async fetch(_url, options) {
+      requestBody = JSON.parse(options.body);
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { data: { classes: [] } };
+        }
+      };
+    }
+  });
+
+  await api.scanScheduleFromImage(image, { periodFormat: 'nttu' });
+  assert.deepEqual(requestBody, { image, periodFormat: 'nttu' });
+});

@@ -219,6 +219,44 @@ const workScheduleUpdateSchema = workScheduleFieldsSchema.partial().strict()
     path: ['endDate']
   });
 
+const MAX_AI_SCAN_IMAGE_BYTES = 7 * 1024 * 1024;
+const DATA_URL_IMAGE_PATTERN = /^data:image\/(jpeg|jpg|png|webp|gif);base64,([A-Za-z0-9+/=\r\n]+)$/i;
+const RAW_BASE64_PATTERN = /^[A-Za-z0-9+/=\r\n]+$/;
+
+function isValidBase64ImagePayload(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+
+  let base64Payload = trimmed;
+  if (trimmed.startsWith('data:')) {
+    const match = trimmed.match(DATA_URL_IMAGE_PATTERN);
+    if (!match) return false;
+    base64Payload = match[2];
+  } else if (!RAW_BASE64_PATTERN.test(trimmed)) {
+    return false;
+  }
+
+  const normalized = base64Payload.replace(/[\r\n]/g, '');
+  if (normalized.length < 4 || normalized.length % 4 !== 0) {
+    return false;
+  }
+
+  const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0;
+  const decodedBytes = Math.floor((normalized.length * 3) / 4) - padding;
+  return decodedBytes > 0 && decodedBytes <= MAX_AI_SCAN_IMAGE_BYTES;
+}
+
+const aiScanSchema = z.object({
+  image: z.string()
+    .trim()
+    .min(1, 'Dữ liệu hình ảnh không được để trống.')
+    .max(10 * 1024 * 1024, 'Kích thước dữ liệu ảnh vượt quá giới hạn cho phép (tối đa 7MB).')
+    .refine(isValidBase64ImagePayload, {
+      message: 'Ảnh tải lên phải là chuỗi Base64 hoặc Data URL hợp lệ (JPEG, PNG, WEBP, GIF) và không vượt quá 7MB.'
+    }),
+  periodFormat: z.enum(['nttu', 'standard', 'direct']).optional().default('standard')
+});
+
 module.exports = {
   preferredHours,
   registerSchema,
@@ -232,5 +270,6 @@ module.exports = {
   schedulePlanItemSchema,
   scheduleApplySchema,
   workScheduleSchema,
-  workScheduleUpdateSchema
+  workScheduleUpdateSchema,
+  aiScanSchema
 };

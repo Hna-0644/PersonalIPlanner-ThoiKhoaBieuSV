@@ -230,7 +230,7 @@ function normalizeTime(value) {
 function formatDateOnly(val) {
   if (!val) return null;
   if (typeof val === 'string') return val.slice(0, 10);
-  if (val instanceof Date) return DateTime.fromJSDate(val).toISODate();
+  if (val instanceof Date) return DateTime.fromJSDate(val, { zone: 'utc' }).toISODate();
   return String(val).slice(0, 10);
 }
 

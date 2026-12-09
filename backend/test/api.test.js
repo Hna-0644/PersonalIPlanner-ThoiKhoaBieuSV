@@ -201,3 +201,149 @@ test('classService create / update / remove invalidates Redis schedule cache', a
   assert.equal(incrKeys[2], 'schedule:events:version:7');
   assert.equal(delKeys[2], 'schedule:events:7:2');
 });
+
+test('CORS blocks localhost wildcard in production and Helmet emits CSP allowing required CDNs', async () => {
+  const prodApp = createApp({
+    pool: {},
+    config: {
+      NODE_ENV: 'production',
+      JWT_SECRET: jwtSecret,
+      JWT_EXPIRES_IN: '15m',
+      CORS_ORIGIN: 'https://planner.example.com'
+    }
+  });
+
+  const blockedLocal = await request(prodApp)
+    .get('/api/health')
+    .set('Origin', 'http://localhost:3000');
+  assert.equal(blockedLocal.headers['access-control-allow-origin'], undefined);
+
+  const allowedProd = await request(prodApp)
+    .get('/api/health')
+    .set('Origin', 'https://planner.example.com');
+  assert.equal(allowedProd.headers['access-control-allow-origin'], 'https://planner.example.com');
+
+  const csp = allowedProd.headers['content-security-policy'] || '';
+  assert.ok(csp.includes('https://cdn.jsdelivr.net'), 'CSP must allow jsDelivr CDN');
+  assert.ok(csp.includes('https://cdnjs.cloudflare.com'), 'CSP must allow cdnjs for PDF.js');
+});
+
+test('Marketplace hides contactInfo for unauthenticated callers and reveals it for authenticated users', async () => {
+  const sampleRow = {
+    id: 12,
+    user_id: 5,
+    subject_id: null,
+    subject_tag: 'IT3020',
+    title: 'Giáo trình Cấu trúc dữ liệu',
+    description: 'Còn mới 95%',
+    category: 'textbook',
+    price: 30000,
+    contact_info: 'Zalo: 0909123456',
+    image_url: null,
+    status: 'available',
+    seller_name: 'Student Five',
+    seller_university: 'NTTU',
+    created_at: new Date('2026-11-19T05:00:00.000Z'),
+    updated_at: new Date('2026-11-19T05:00:00.000Z')
+  };
+
+  const mockPool = {
+    async execute(sql) {
+      if (sql.includes('COUNT(*)')) return [[{ total: 1 }]];
+      if (sql.includes('FROM marketplace_items')) return [[sampleRow]];
+      return [[]];
+    }
+  };
+
+  const marketApp = createApp({
+    pool: mockPool,
+    config: {
+      JWT_SECRET: jwtSecret,
+      JWT_EXPIRES_IN: '15m',
+      CORS_ORIGIN: 'http://localhost:5500'
+    }
+  });
+
+  const anonList = await request(marketApp).get('/api/marketplace/items');
+  assert.equal(anonList.status, 200);
+  assert.equal(anonList.body.data.items[0].contactInfo, null);
+
+  const anonDetail = await request(marketApp).get('/api/marketplace/items/mkt_12');
+  assert.equal(anonDetail.status, 200);
+  assert.equal(anonDetail.body.data.contactInfo, null);
+
+  const token = jwt.sign({}, jwtSecret, {
+    subject: 'usr_5',
+    expiresIn: '1h',
+    issuer: 'personalplanner-api',
+    audience: 'personalplanner-client'
+  });
+
+  const authDetail = await request(marketApp)
+    .get('/api/marketplace/items/mkt_12')
+    .set('Authorization', `Bearer ${token}`);
+  assert.equal(authDetail.status, 200);
+  assert.equal(authDetail.body.data.contactInfo, 'Zalo: 0909123456');
+});
+
+test('GET /api/statistics/summary aggregates real tasks and scheduled events for the authenticated user', async () => {
+  const nowIso = new Date().toISOString().replace('T', ' ').replace('Z', '');
+  const mockPool = {
+    async execute(sql) {
+      if (sql.includes('FROM study_preferences')) {
+        return [[{ preferred_hours: {}, break_minutes: 15, timezone: 'Asia/Ho_Chi_Minh' }]];
+      }
+      if (sql.includes('FROM tasks')) {
+        return [[
+          { id: 1, status: 'done', priority: 'high', progress: 100, estimated_hours: 2, deadline: null, created_at: nowIso, updated_at: nowIso },
+          { id: 2, status: 'todo', priority: 'medium', progress: 0, estimated_hours: 1.5, deadline: null, created_at: nowIso, updated_at: nowIso }
+        ]];
+      }
+      if (sql.includes('FROM scheduled_events')) {
+        const start = new Date();
+        const end = new Date(start.getTime() + 90 * 60000);
+        return [[{
+          id: 10,
+          task_id: 2,
+          start_at: start.toISOString().replace('T', ' ').replace('Z', ''),
+          end_at: end.toISOString().replace('T', ' ').replace('Z', '')
+        }]];
+      }
+      if (sql.includes('FROM classes')) {
+        return [[]];
+      }
+      return [[]];
+    }
+  };
+
+  const statsApp = createApp({
+    pool: mockPool,
+    config: {
+      JWT_SECRET: jwtSecret,
+      JWT_EXPIRES_IN: '15m',
+      CORS_ORIGIN: 'http://localhost:5500'
+    }
+  });
+
+  const unauthRes = await request(statsApp).get('/api/statistics/summary');
+  assert.equal(unauthRes.status, 401);
+
+  const token = jwt.sign({}, jwtSecret, {
+    subject: 'usr_5',
+    expiresIn: '1h',
+    issuer: 'personalplanner-api',
+    audience: 'personalplanner-client'
+  });
+
+  const authRes = await request(statsApp)
+    .get('/api/statistics/summary')
+    .set('Authorization', `Bearer ${token}`);
+
+  assert.equal(authRes.status, 200);
+  assert.equal(authRes.body.data.byStatus.total, 2);
+  assert.equal(authRes.body.data.byStatus.done, 1);
+  assert.equal(authRes.body.data.byStatus.todo, 1);
+  assert.equal(authRes.body.data.weekly.labels.length, 7);
+  assert.equal(authRes.body.data.weekly.completedTasks.reduce((a, b) => a + b, 0), 1);
+  assert.ok(authRes.body.data.weekly.studyHours.reduce((a, b) => a + b, 0) > 0);
+});

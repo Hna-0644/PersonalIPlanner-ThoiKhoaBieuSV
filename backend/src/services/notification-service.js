@@ -14,6 +14,7 @@ const {
   createReminderNotificationIfNotExists
 } = require('../repositories/notification-repository');
 const { findUpcomingDeadlineTasks } = require('../repositories/task-repository');
+const { findStudyPreferencesByUser } = require('../repositories/timetable-repository');
 
 const NOTIFICATIONS_CACHE_TTL_SECONDS = 300;
 
@@ -50,13 +51,28 @@ function createNotificationService({ pool, redisClient } = {}) {
     return { updatedCount };
   }
 
+  async function resolveUserTimezone(userId) {
+    try {
+      const prefRow = await findStudyPreferencesByUser(pool, userId);
+      if (prefRow && prefRow.timezone && String(prefRow.timezone).trim()) {
+        return String(prefRow.timezone).trim();
+      }
+    } catch {
+      // Fallback sang DEFAULT_TIMEZONE nếu không đọc được cấu hình
+    }
+    return DEFAULT_TIMEZONE;
+  }
+
   async function generateDeadlineReminders(userId, { withinHours = 24 } = {}) {
     const safeHours = Math.max(1, Number(withinHours) || 24);
-    const upcomingTasks = await findUpcomingDeadlineTasks(pool, userId, safeHours);
+    const [upcomingTasks, userTimezone] = await Promise.all([
+      findUpcomingDeadlineTasks(pool, userId, safeHours),
+      resolveUserTimezone(userId)
+    ]);
     const createdNotifications = [];
 
     for (const task of upcomingTasks) {
-      const deadlinePresentation = toPresentationIso(task.deadline, DEFAULT_TIMEZONE);
+      const deadlinePresentation = toPresentationIso(task.deadline, userTimezone);
       const deadlineDisplay = deadlinePresentation
         ? deadlinePresentation.slice(0, 16).replace('T', ' ')
         : toIsoUtcString(task.deadline);
@@ -67,6 +83,7 @@ function createNotificationService({ pool, redisClient } = {}) {
         pool,
         userId,
         {
+          taskId: task.id,
           type: 'urgent',
           title,
           message,

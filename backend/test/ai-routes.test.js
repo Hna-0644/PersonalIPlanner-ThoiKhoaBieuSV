@@ -72,3 +72,46 @@ test('ai router rate limiter blocks requests exceeding maxRequests with 429 RATE
   assert.equal(capturedError.status, 429);
   assert.equal(capturedError.code, 'RATE_LIMIT_EXCEEDED');
 });
+
+test('schedule scan rejects malformed base64 image or invalid periodFormat via Zod validation', async () => {
+  let serviceCalled = false;
+  const aiVisionService = {
+    async scanScheduleImage() {
+      serviceCalled = true;
+      return { classes: [] };
+    }
+  };
+  const profileService = {
+    async getProfile() {
+      return { university: 'NTTU' };
+    }
+  };
+  const router = createAiRouter(aiVisionService, profileService, (req, res, next) => next());
+  const scanRoute = router.stack.find(layer => layer.route?.path === '/scan-schedule').route;
+
+  let invalidImageError;
+  await scanRoute.stack[0].handle(
+    {
+      body: { image: 'data:text/html;base64,PGh0bWw+', periodFormat: 'nttu' },
+      user: { id: 'usr_23' }
+    },
+    { json() {} },
+    err => { invalidImageError = err; }
+  );
+  assert.ok(invalidImageError);
+  assert.equal(invalidImageError.name, 'ZodError');
+  assert.equal(serviceCalled, false);
+
+  let invalidFormatError;
+  await scanRoute.stack[0].handle(
+    {
+      body: { image: 'data:image/png;base64,dGVzdA==', periodFormat: 'invalid_school' },
+      user: { id: 'usr_23' }
+    },
+    { json() {} },
+    err => { invalidFormatError = err; }
+  );
+  assert.ok(invalidFormatError);
+  assert.equal(invalidFormatError.name, 'ZodError');
+  assert.equal(serviceCalled, false);
+});

@@ -2,6 +2,7 @@ const { DateTime } = require('luxon');
 const { AppError } = require('../utils/app-error');
 const { toDatabaseId, toPublicId } = require('../utils/public-id');
 const { fromDatabaseUtc, toSqlUtcString } = require('../utils/timezone');
+const { createCacheManager } = require('../utils/cache-manager');
 const {
   lockUser,
   listClassSlotsByUser,
@@ -21,8 +22,17 @@ const {
 const PRIORITY_WEIGHT = { urgent: 4, high: 3, medium: 2, low: 1 };
 const DEFAULT_TASK_MINUTES = 90;
 const SCHEDULE_EVENTS_CACHE_TTL_SECONDS = 3600;
+const NOTIFICATIONS_CACHE_TTL_SECONDS = 300;
 
 function createScheduleService({ pool, redisClient }) {
+  const scheduleEventsCache = createCacheManager(redisClient, {
+    prefix: 'schedule:events',
+    ttlSeconds: SCHEDULE_EVENTS_CACHE_TTL_SECONDS
+  });
+  const notificationsCache = createCacheManager(redisClient, {
+    prefix: 'notifications:list',
+    ttlSeconds: NOTIFICATIONS_CACHE_TTL_SECONDS
+  });
   async function listEvents(userId) {
     const cacheKeyPrefix = `schedule:events:${userId}`;
     const versionKey = `schedule:events:version:${userId}`;
@@ -95,13 +105,15 @@ function createScheduleService({ pool, redisClient }) {
 
     const today = DateTime.now().setZone(preferences.timezone).startOf('day');
     const lastDate = today.plus({ days: input.days });
+    const windowStart = today.minus({ minutes: breakMinutes });
+    const windowEnd = lastDate.plus({ minutes: breakMinutes });
     const [classRows, eventRows, workRows] = await Promise.all([
       listClassSlotsByUser(pool, userId),
       findScheduledEventsInWindow(
         pool,
         userId,
-        toSqlUtcString(lastDate),
-        toSqlUtcString(today)
+        toSqlUtcString(windowEnd),
+        toSqlUtcString(windowStart)
       ),
       listWorkScheduleSlotsByUser(pool, userId)
     ]);
@@ -139,7 +151,8 @@ function createScheduleService({ pool, redisClient }) {
           hasWindowForDuration = true;
           let start = window.start;
           if (dayOffset === 0) {
-            start = Math.max(start, now.hour * 60 + now.minute + 15);
+            const roundedTodayStart = Math.ceil((now.hour * 60 + now.minute + 15) / 15) * 15;
+            start = Math.max(start, roundedTodayStart);
           }
           while (start + durationMinutes <= window.end) {
             const end = start + durationMinutes;
@@ -150,9 +163,14 @@ function createScheduleService({ pool, redisClient }) {
               continue;
             }
             hadCandidateBeforeDeadline = true;
-            const conflict = busy.some(item =>
+            const busyConflict = busy.some(item =>
               start < item.end + breakMinutes && end > item.start - breakMinutes
             );
+            const boundaryEventConflict = events.some(event =>
+              startAt.toMillis() < event.end.toMillis() + breakMinutes * 60_000 &&
+              endAt.toMillis() > event.start.toMillis() - breakMinutes * 60_000
+            );
+            const conflict = busyConflict || boundaryEventConflict;
             if (!conflict) {
               proposal = {
                 taskId: task.id,
@@ -358,16 +376,8 @@ function createScheduleService({ pool, redisClient }) {
     } finally {
       connection.release();
     }
-    if (redisClient && redisClient.isReady === false) {
-      console.error('Failed to invalidate schedule events cache: Redis client is not ready.');
-    } else if (redisClient) {
-      try {
-        const nextVersion = await redisClient.incr(`schedule:events:version:${userId}`);
-        await redisClient.del(`schedule:events:${userId}:${nextVersion - 1}`);
-      } catch (error) {
-        console.error('Failed to invalidate schedule events cache:', error);
-      }
-    }
+    await scheduleEventsCache.invalidate(userId);
+    await notificationsCache.invalidate(userId);
     return result;
   }
 
@@ -426,7 +436,7 @@ function mapWorkSchedule(row) {
 function formatDateOnly(val) {
   if (!val) return null;
   if (typeof val === 'string') return val.slice(0, 10);
-  if (val instanceof Date) return DateTime.fromJSDate(val).toISODate();
+  if (val instanceof Date) return DateTime.fromJSDate(val, { zone: 'utc' }).toISODate();
   return String(val).slice(0, 10);
 }
 

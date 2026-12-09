@@ -15,6 +15,17 @@ const PREFERENCE_COLUMNS = {
   browserReminder: 'browser_reminder'
 };
 
+function normalizeUserFieldValue(key, value) {
+  if (value === undefined || value === null) return null;
+  if (key === 'studentYear') return value;
+  if (key === 'avatar') return value;
+  const trimmed = String(value).trim();
+  if (key === 'fullName' || key === 'email') {
+    return trimmed;
+  }
+  return trimmed || null;
+}
+
 function createAuthRepository({ pool }) {
   async function createUserWithPreferences({ fullName, email, passwordHash, studentId, defaultHours }) {
     const connection = await pool.getConnection();
@@ -24,10 +35,10 @@ function createAuthRepository({ pool }) {
         `INSERT INTO users (full_name, email, password_hash, student_id)
          VALUES (?, ?, ?, ?)`,
         [
-          fullName,
-          email,
+          String(fullName || '').trim(),
+          String(email || '').trim().toLowerCase(),
           passwordHash,
-          studentId || null
+          studentId ? (String(studentId).trim() || null) : null
         ]
       );
       const userId = String(result.insertId);
@@ -75,7 +86,7 @@ function createAuthRepository({ pool }) {
         .filter(([key]) => Object.hasOwn(USER_COLUMNS, key));
       if (userEntries.length) {
         const assignments = userEntries.map(([key]) => `${USER_COLUMNS[key]} = ?`).join(', ');
-        const values = userEntries.map(([, value]) => value);
+        const values = userEntries.map(([key, value]) => normalizeUserFieldValue(key, value));
         await connection.execute(
           `UPDATE users SET ${assignments} WHERE id = ?`,
           [...values, userId]

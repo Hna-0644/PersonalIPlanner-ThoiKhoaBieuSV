@@ -2034,23 +2034,12 @@ Thứ 7: IT3090 - Kỹ nghệ phần mềm ứng dụng | Tiết 10 - 12 (15:10-
 
         // 1. Image recognition
         if (currentInputType === 'image') {
-          try {
-            const response = await ApiService.scanScheduleFromImage(currentScanImageSrc);
-            if (response && response.classes && response.classes.length > 0) {
-              parsed = response.classes;
-            }
-          } catch (apiErr) {
-            // Fallback to local image parser
-          }
-
-          if (!parsed || parsed.length === 0) {
-            if (currentScanImageSrc && currentScanImageSrc.startsWith('data:image/svg+xml')) {
-              const decoded = decodeURIComponent(currentScanImageSrc.replace('data:image/svg+xml;utf8,', ''));
-              parsed = TimetableParser.parseSvgText(decoded, { scheduleKey, defaultColor });
-            }
-            if (!parsed || parsed.length === 0) {
-              parsed = getLocalClassesForImage(scheduleKey, defaultColor);
-            }
+          if (currentScanImageSrc && currentScanImageSrc.startsWith('data:image/svg+xml')) {
+            const decoded = decodeURIComponent(currentScanImageSrc.replace('data:image/svg+xml;utf8,', ''));
+            parsed = TimetableParser.parseSvgText(decoded, { scheduleKey, defaultColor });
+          } else {
+            const response = await ApiService.scanScheduleFromImage(currentScanImageSrc, { periodFormat });
+            parsed = response && Array.isArray(response.classes) ? response.classes : [];
           }
         }
         // 2. Excel recognition

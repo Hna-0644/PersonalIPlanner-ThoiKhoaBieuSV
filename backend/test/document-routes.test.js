@@ -273,6 +273,34 @@ test('document file route returns an authenticated attachment', async t => {
     .set('Authorization', authHeader())
     .set('Range', 'bytes=0-4');
   assert.equal(rangeResponse.status, 206);
+  assert.equal(rangeResponse.headers['accept-ranges'], 'bytes');
   assert.equal(rangeResponse.headers['content-range'], `bytes 0-4/${bytes.length}`);
+  assert.equal(rangeResponse.headers['content-length'], '5');
   assert.deepEqual(rangeResponse.body, bytes.subarray(0, 5));
+
+  const invalidRange = await request(app)
+    .get('/api/documents/doc_9/file')
+    .set('Authorization', authHeader())
+    .set('Range', 'bytes=500-600');
+  assert.equal(invalidRange.status, 416);
+});
+
+test('DELETE /api/documents/:id requires authentication and forwards owner + id to service', async () => {
+  let deletedArgs = null;
+  const app = createApp(createService({
+    async deleteDocument(userId, id) {
+      deletedArgs = [userId, id];
+      return { id, deleted: true };
+    }
+  }));
+
+  assert.equal((await request(app).delete('/api/documents/doc_9')).status, 401);
+
+  const response = await request(app)
+    .delete('/api/documents/doc_9')
+    .set('Authorization', authHeader('usr_17'));
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(deletedArgs, ['17', 'doc_9']);
+  assert.deepEqual(response.body.data, { id: 'doc_9', deleted: true });
 });
