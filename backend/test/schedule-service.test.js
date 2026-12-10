@@ -765,3 +765,66 @@ test('compareTasks deterministically sorts tasks without deadlines by numeric ID
     'Equal priority and equal deadline tasks must be tie-broken by numeric ID'
   );
 });
+
+test('removeEvent deletes owner scheduled event in a transaction and invalidates schedule & tasks caches', async () => {
+  const operations = [];
+  let committed = false;
+  let released = false;
+  const connection = {
+    async beginTransaction() {},
+    async commit() {
+      committed = true;
+      operations.push('commit');
+    },
+    async rollback() {
+      operations.push('rollback');
+    },
+    release() {
+      released = true;
+    },
+    async execute(sql, params) {
+      if (sql.includes('SELECT id FROM users')) return [[{ id: '5' }], []];
+      if (sql.startsWith('DELETE FROM scheduled_events')) {
+        return [{ affectedRows: 1 }, []];
+      }
+      if (sql.includes('FROM scheduled_events') && sql.includes('WHERE id = ? AND user_id = ?')) {
+        const [eventId, userId] = params;
+        if (String(eventId) === '82' && String(userId) === '5') {
+          return [[{ id: 82, user_id: 5, task_id: 18 }], []];
+        }
+        return [[], []];
+      }
+      throw new Error(`Unexpected SQL in test: ${sql}`);
+    }
+  };
+  const service = createScheduleService({
+    pool: { getConnection: async () => connection },
+    redisClient: {
+      isReady: true,
+      async incr(key) {
+        operations.push(`incr:${key}`);
+        return 1;
+      },
+      async del(key) {
+        operations.push(`del:${key}`);
+      }
+    }
+  });
+
+  const removed = await service.removeEvent('5', '82');
+  assert.equal(committed, true);
+  assert.equal(released, true);
+  assert.deepEqual(removed, { id: 'sch_82', taskId: 'tsk_18', deleted: true });
+  assert.deepEqual(operations, [
+    'commit',
+    'incr:schedule:events:version:5',
+    'del:schedule:events:5:0',
+    'incr:tasks:list:version:5',
+    'del:tasks:list:5:0'
+  ]);
+
+  await assert.rejects(
+    service.removeEvent('99', '82'),
+    error => error.status === 404 && error.code === 'NOT_FOUND'
+  );
+});

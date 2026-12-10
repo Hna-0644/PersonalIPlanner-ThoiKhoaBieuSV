@@ -759,8 +759,18 @@
     if (marketplaceGrid) {
       marketplaceGrid.addEventListener('click', (event) => {
         const copyBtn = event.target.closest('button[data-contact]');
-        if (!copyBtn) return;
-        copyContactInfo(copyBtn.dataset.contact || '');
+        if (copyBtn) {
+          copyContactInfo(copyBtn.dataset.contact || '');
+          return;
+        }
+        const actionBtn = event.target.closest('button[data-action][data-item-id]');
+        if (!actionBtn) return;
+        const itemId = actionBtn.dataset.itemId;
+        if (actionBtn.dataset.action === 'toggle-status') {
+          toggleMarketItemStatus(itemId);
+        } else if (actionBtn.dataset.action === 'delete') {
+          confirmDeleteMarketItem(itemId);
+        }
       });
     }
     marketItemsData = readLocalStore(MARKET_STORAGE_KEY, DEFAULT_MARKET_ITEMS);
@@ -903,10 +913,10 @@
               <span><i class="bi bi-person-circle me-1"></i>${escapeHtml(seller)}${sellerUniversity ? ` (${escapeHtml(sellerUniversity)})` : ''} • ${formatDateVi(item.createdAt)}</span>
               ${isMine ? `
                 <div class="d-flex gap-1">
-                  <button class="btn btn-sm btn-light border py-1 px-2" onclick="toggleMarketItemStatus('${item.id}')" title="Đổi trạng thái Đang bán / Đã bán">
+                  <button class="btn btn-sm btn-light border py-1 px-2" type="button" data-action="toggle-status" data-item-id="${escapeHtml(item.id)}" title="Đổi trạng thái Đang bán / Đã bán">
                     <i class="bi bi-arrow-repeat"></i> ${isSold ? 'Mở lại' : 'Đã xong'}
                   </button>
-                  <button class="btn btn-sm btn-outline-danger py-1 px-2" onclick="confirmDeleteMarketItem('${item.id}')" title="Xóa tin">
+                  <button class="btn btn-sm btn-outline-danger py-1 px-2" type="button" data-action="delete" data-item-id="${escapeHtml(item.id)}" title="Xóa tin">
                     <i class="bi bi-trash"></i>
                   </button>
                 </div>

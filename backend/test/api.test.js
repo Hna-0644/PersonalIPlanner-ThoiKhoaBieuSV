@@ -347,3 +347,78 @@ test('GET /api/statistics/summary aggregates real tasks and scheduled events for
   assert.equal(authRes.body.data.weekly.completedTasks.reduce((a, b) => a + b, 0), 1);
   assert.ok(authRes.body.data.weekly.studyHours.reduce((a, b) => a + b, 0) > 0);
 });
+
+test('DELETE /api/schedule/events/:id enforces authentication, ID validation, and anti-IDOR ownership', async () => {
+  const eventsDb = [
+    { id: 82, user_id: 5, task_id: 18, title: 'Auto study' }
+  ];
+  const connection = {
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async execute(sql, params) {
+      if (sql.includes('SELECT id FROM users')) {
+        return [[{ id: params[0] }]];
+      }
+      if (sql.startsWith('DELETE FROM scheduled_events')) {
+        const [eventId, userId] = params;
+        const idx = eventsDb.findIndex(e => String(e.id) === String(eventId) && String(e.user_id) === String(userId));
+        if (idx === -1) return [{ affectedRows: 0 }];
+        eventsDb.splice(idx, 1);
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('FROM scheduled_events') && sql.includes('WHERE id = ? AND user_id = ?')) {
+        const [eventId, userId] = params;
+        const found = eventsDb.find(e => String(e.id) === String(eventId) && String(e.user_id) === String(userId));
+        return [found ? [found] : []];
+      }
+      return [[]];
+    }
+  };
+
+  const scheduleApp = createApp({
+    pool: { getConnection: async () => connection },
+    config: {
+      JWT_SECRET: jwtSecret,
+      JWT_EXPIRES_IN: '7d',
+      CORS_ORIGIN: 'http://localhost:5500'
+    }
+  });
+
+  // Unauthenticated -> 401
+  assert.equal((await request(scheduleApp).delete('/api/schedule/events/sch_82')).status, 401);
+
+  const otherUserToken = jwt.sign({}, jwtSecret, {
+    subject: 'usr_99',
+    expiresIn: '1h',
+    issuer: 'personalplanner-api',
+    audience: 'personalplanner-client'
+  });
+  // Invalid ID prefix -> 400
+  const invalidIdRes = await request(scheduleApp)
+    .delete('/api/schedule/events/tsk_82')
+    .set('Authorization', `Bearer ${otherUserToken}`);
+  assert.equal(invalidIdRes.status, 400);
+
+  // Another user cannot delete usr_5's scheduled event -> 404
+  const idorRes = await request(scheduleApp)
+    .delete('/api/schedule/events/sch_82')
+    .set('Authorization', `Bearer ${otherUserToken}`);
+  assert.equal(idorRes.status, 404);
+  assert.equal(eventsDb.length, 1);
+
+  // Owner deletes scheduled event -> 200
+  const ownerToken = jwt.sign({}, jwtSecret, {
+    subject: 'usr_5',
+    expiresIn: '1h',
+    issuer: 'personalplanner-api',
+    audience: 'personalplanner-client'
+  });
+  const okRes = await request(scheduleApp)
+    .delete('/api/schedule/events/sch_82')
+    .set('Authorization', `Bearer ${ownerToken}`);
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(okRes.body.data, { id: 'sch_82', taskId: 'tsk_18', deleted: true });
+  assert.equal(eventsDb.length, 0);
+});

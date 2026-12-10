@@ -195,7 +195,15 @@ function createVercelApp() {
   const pool = isProduction
     ? createDatabase(config)
     : (hasRemoteMysql ? createDatabase(config) : createInMemoryPool());
-  const app = createApp({ pool, config, redisClient: null });
+
+  let redisClient = null;
+  if (String(process.env.REDIS_URL || '').trim()) {
+    const { createRedisClient, connectRedis } = require('./config/redis');
+    redisClient = createRedisClient(process.env);
+    connectRedis(redisClient).catch(() => {});
+  }
+
+  const app = createApp({ pool, config, redisClient });
   app.createApp = createApp;
   return app;
 }

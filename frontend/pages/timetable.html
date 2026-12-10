@@ -1148,18 +1148,28 @@
         });
       } else if (props.type === 'scheduled_task') {
         // Scheduled Task
-        const task = props.data;
+        const sch = props.data;
         Swal.fire({
-          title: escapeHtml(task.title),
+          title: escapeHtml(sch.title),
           html: `
           <div class="text-start">
-            <p><strong>Môn liên quan:</strong> ${escapeHtml(task.subject || 'Tự học')}</p>
-            <p><strong>Thời gian học:</strong> ${escapeHtml(String(task.start).replace('T', ' '))} đến ${escapeHtml(String(task.end).split('T')[1] || '')}</p>
-            <p class="text-muted small">Nhiệm vụ này đã được tự động sắp xếp vào thời gian rảnh.</p>
+            <p><strong>Môn liên quan:</strong> ${escapeHtml(sch.subject || 'Tự học')}</p>
+            <p><strong>Thời gian học:</strong> ${escapeHtml(String(sch.start).replace('T', ' '))} đến ${escapeHtml(String(sch.end).split('T')[1] || '')}</p>
+            <p class="text-muted small mb-0">Nhiệm vụ này đã được tự động sắp xếp vào thời gian rảnh. Gỡ khỏi lịch sẽ trả nhiệm vụ về danh sách chờ xếp lịch mà không xóa công việc gốc.</p>
           </div>
         `,
           icon: 'info',
-          confirmButtonText: 'Đóng'
+          showCancelButton: true,
+          confirmButtonText: 'Đóng',
+          confirmButtonColor: '#0d7480',
+          cancelButtonText: '<i class="bi bi-calendar-x me-1"></i>Gỡ khỏi lịch',
+          cancelButtonColor: '#dc2626'
+        }).then((result) => {
+          if (result.dismiss === Swal.DismissReason.cancel) {
+            AppStore.deleteScheduledEvent(sch.id);
+            if (calendar) calendar.refetchEvents();
+            showToast('Đã gỡ khỏi lịch', 'Nhiệm vụ đã được đưa về trạng thái chưa xếp lịch.', 'success');
+          }
         });
       }
     }

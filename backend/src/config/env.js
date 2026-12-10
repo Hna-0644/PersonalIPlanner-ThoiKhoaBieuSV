@@ -5,7 +5,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
   CORS_ORIGIN: z.string().default('http://127.0.0.1:5500'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must contain at least 32 characters'),
-  JWT_EXPIRES_IN: z.string().default('15m'),
+  JWT_EXPIRES_IN: z.string().default('7d'),
   DB_HOST: z.string().default('127.0.0.1'),
   DB_PORT: z.coerce.number().int().min(1).max(65535).default(3306),
   DB_NAME: z.string().min(1).default('personal_planner'),

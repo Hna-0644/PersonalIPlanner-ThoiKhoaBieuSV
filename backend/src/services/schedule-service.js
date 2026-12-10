@@ -13,6 +13,8 @@ const {
   findScheduledTaskIds,
   findScheduledTaskIdsForUpdate,
   insertScheduledEvent,
+  findScheduledEventForUpdate,
+  deleteScheduledEventById,
   findStudyPreferencesByUser,
   findTasksForAutoSchedule,
   findTasksForApplyForUpdate,
@@ -32,6 +34,10 @@ function createScheduleService({ pool, redisClient }) {
   const notificationsCache = createCacheManager(redisClient, {
     prefix: 'notifications:list',
     ttlSeconds: NOTIFICATIONS_CACHE_TTL_SECONDS
+  });
+  const tasksListCache = createCacheManager(redisClient, {
+    prefix: 'tasks:list',
+    ttlSeconds: SCHEDULE_EVENTS_CACHE_TTL_SECONDS
   });
   async function listEvents(userId) {
     const cacheKeyPrefix = `schedule:events:${userId}`;
@@ -381,7 +387,42 @@ function createScheduleService({ pool, redisClient }) {
     return result;
   }
 
-  return { listEvents, generate, apply };
+  async function removeEvent(userId, eventId) {
+    const connection = await pool.getConnection();
+    let deletedEventRow;
+    try {
+      await connection.beginTransaction();
+      await lockUser(connection, userId);
+
+      deletedEventRow = await findScheduledEventForUpdate(connection, eventId, userId);
+      if (!deletedEventRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy sự kiện trên lịch.');
+      }
+
+      const affectedRows = await deleteScheduledEventById(connection, userId, eventId);
+      if (!affectedRows) {
+        throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy sự kiện trên lịch.');
+      }
+
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+
+    await scheduleEventsCache.invalidate(userId);
+    await tasksListCache.invalidate(userId);
+
+    return {
+      id: toPublicId('schedule', eventId),
+      taskId: deletedEventRow.task_id ? toPublicId('task', deletedEventRow.task_id) : null,
+      deleted: true
+    };
+  }
+
+  return { listEvents, generate, apply, removeEvent };
 }
 
 function mapPreferences(row) {

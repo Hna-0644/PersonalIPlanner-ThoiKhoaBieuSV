@@ -60,6 +60,15 @@ function initSidebar() {
 
 // Quản lý chuông thông báo
 function initNotifications() {
+  const listEl = document.querySelector('#notificationList');
+  if (listEl && !listEl.dataset.delegatedBound) {
+    listEl.dataset.delegatedBound = 'true';
+    listEl.addEventListener('click', (event) => {
+      const item = event.target.closest('.notification-item[data-notification-id]');
+      if (!item) return;
+      markNotificationRead(item.dataset.notificationId);
+    });
+  }
   renderNotifications();
 }
 
@@ -92,12 +101,12 @@ function renderNotifications() {
   };
 
   listEl.innerHTML = notifs.map(n => `
-    <div class="notification-item ${n.read ? '' : 'unread'}" onclick="markNotificationRead('${n.id}')">
+    <div class="notification-item ${n.read ? '' : 'unread'}" data-notification-id="${escapeHtml(n.id)}">
       <div>${iconMap[n.type] || iconMap.info}</div>
       <div class="flex-grow-1">
         <div class="fw-semibold small">${escapeHtml(n.title)}</div>
         <div class="text-muted small" style="font-size: 0.8rem">${escapeHtml(n.message)}</div>
-        <div class="text-muted" style="font-size: 0.72rem; margin-top: 2px;">${n.time}</div>
+        <div class="text-muted" style="font-size: 0.72rem; margin-top: 2px;">${escapeHtml(n.time)}</div>
       </div>
     </div>
   `).join('');

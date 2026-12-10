@@ -279,6 +279,25 @@ async function insertScheduledEvent(connection, { userId, taskId, title, subject
   return result.insertId;
 }
 
+async function findScheduledEventForUpdate(connection, eventId, userId) {
+  const [rows] = await connection.execute(
+    `SELECT id, user_id, task_id
+     FROM scheduled_events
+     WHERE id = ? AND user_id = ?
+     FOR UPDATE`,
+    [eventId, userId]
+  );
+  return rows[0] || null;
+}
+
+async function deleteScheduledEventById(connection, userId, eventId) {
+  const [result] = await connection.execute(
+    'DELETE FROM scheduled_events WHERE id = ? AND user_id = ?',
+    [eventId, userId]
+  );
+  return result.affectedRows;
+}
+
 async function findStudyPreferencesByUser(executor, userId) {
   const [rows] = await executor.execute(
     `SELECT p.preferred_hours, p.break_minutes, p.timezone
@@ -342,6 +361,8 @@ module.exports = {
   findScheduledTaskIds,
   findScheduledTaskIdsForUpdate,
   insertScheduledEvent,
+  findScheduledEventForUpdate,
+  deleteScheduledEventById,
   findStudyPreferencesByUser,
   findTasksForAutoSchedule,
   findTasksForApplyForUpdate,

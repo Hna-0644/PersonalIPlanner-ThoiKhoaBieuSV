@@ -71,10 +71,16 @@ function createScheduleController(scheduleService) {
     res.json({ data });
   });
 
+  const deleteEvent = asyncHandler(async (req, res) => {
+    const data = await scheduleService.removeEvent(req.user.id, req.databaseId);
+    res.json({ data });
+  });
+
   return {
     listEvents,
     autoGenerate,
-    applyPlan
+    applyPlan,
+    deleteEvent
   };
 }
 

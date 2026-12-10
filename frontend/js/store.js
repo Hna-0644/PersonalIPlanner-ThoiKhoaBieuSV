@@ -1882,6 +1882,39 @@ const AppStore = {
     writeScopedJson('scheduled_events', events);
   },
 
+  deleteScheduledEvent(eventId) {
+    const scope = getCurrentUserScope();
+    const currentEvents = this.getScheduledEvents();
+    const targetEvent = currentEvents.find(ev => ev.id === eventId);
+    if (!targetEvent) return false;
+
+    const snapshotEvents = JSON.parse(JSON.stringify(currentEvents));
+    const snapshotTasks = JSON.parse(JSON.stringify(this.getTasks()));
+
+    const nextEvents = currentEvents.filter(ev => ev.id !== eventId);
+    writeScopedJson('scheduled_events', nextEvents, scope);
+
+    if (targetEvent.taskId) {
+      const nextTasks = snapshotTasks.map(t =>
+        t.id === targetEvent.taskId ? { ...t, scheduled: false, scheduledTime: null } : t
+      );
+      writeScopedJson('tasks', nextTasks, scope);
+    }
+
+    if (isBackendOnlineSession() && /^sch_[1-9]\d*$/.test(String(eventId))) {
+      trackWritePromise(
+        ApiService.deleteScheduledEvent(eventId, { silent: true }).catch(err => {
+          writeScopedJson('scheduled_events', snapshotEvents, scope);
+          writeScopedJson('tasks', snapshotTasks, scope);
+          triggerPageRefresh();
+          notifyStoreWriteError(err, 'Không thể gỡ sự kiện khỏi lịch trên máy chủ. Đã khôi phục dữ liệu.');
+        })
+      );
+    }
+
+    return true;
+  },
+
   // === THUẬT TOÁN TỰ ĐỘNG SẮP XẾP LỊCH TRÌNH THÔNG MINH (SMART AUTO-SCHEDULING) ===
   generateAutoSchedule(options = {}) {
     const daysToSchedule = options.days || 7;

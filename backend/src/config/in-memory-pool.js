@@ -822,6 +822,21 @@ function createInMemoryPool() {
 
     // Scheduled events
     if (s.includes('from scheduled_events')) {
+      if (s.startsWith('delete from scheduled_events')) {
+        const [eventId, userId] = params.map(Number);
+        const before = state.scheduled_events.length;
+        state.scheduled_events = state.scheduled_events.filter(
+          e => !(Number(e.id) === eventId && Number(e.user_id) === userId)
+        );
+        return [{ affectedRows: before - state.scheduled_events.length }, []];
+      }
+      if (s.includes('where id = ? and user_id = ?')) {
+        const [eventId, userId] = params.map(Number);
+        const found = state.scheduled_events.find(
+          e => Number(e.id) === eventId && Number(e.user_id) === userId
+        );
+        return [found ? [found] : [], []];
+      }
       const userId = Number(params[0]);
       if (s.includes('task_id in (')) {
         const ids = params.slice(1).map(Number);

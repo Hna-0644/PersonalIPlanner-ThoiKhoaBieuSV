@@ -274,21 +274,41 @@
 <script>
   document.addEventListener('DOMContentLoaded', () => {
     UIStates.loading(document.getElementById('statsTaskTableBody'));
-    requestAnimationFrame(initStatistics);
-    window.addEventListener('pp:store-synced', initStatistics);
+    requestAnimationFrame(() => initStatistics());
+    window.addEventListener('pp:store-synced', () => initStatistics());
   });
 
-  function initStatistics() {
+  async function initStatistics() {
     const tasks = AppStore.getTasks();
     const classes = AppStore.getClasses();
+    let remoteSummary = null;
+
+    const isOnline =
+      window.ApiService &&
+      ApiService.isAuthenticated() &&
+      (typeof ApiService.isMockMode !== 'function' || !ApiService.isMockMode()) &&
+      typeof ApiService.getStatisticsSummary === 'function';
+
+    if (isOnline) {
+      try {
+        remoteSummary = await ApiService.getStatisticsSummary({ silent: true });
+      } catch {
+        // Fallback sang dữ liệu AppStore khi mất mạng hoặc lỗi API
+      }
+    }
 
     // KPI 1: Completion rate
     const doneTasks = tasks.filter(t => t.status === 'done');
-    const completionRate = tasks.length > 0 ? Math.round((doneTasks.length / tasks.length) * 100) : 0;
+    const fallbackCompletionRate = tasks.length > 0 ? Math.round((doneTasks.length / tasks.length) * 100) : 0;
+    const completionRate = remoteSummary?.byStatus?.completionRate ?? fallbackCompletionRate;
     document.getElementById('kpiCompletionRate').textContent = `${completionRate}%`;
 
-    // KPI 2: Total hours
-    const totalHours = tasks.reduce((sum, t) => sum + (parseFloat(t.estimatedHours) || 0), 0);
+    // KPI 2: Total hours (ưu tiên tổng giờ học từ API nếu có, fallback theo estimatedHours)
+    const fallbackTotalHours = tasks.reduce((sum, t) => sum + (parseFloat(t.estimatedHours) || 0), 0);
+    const weeklyStudyHours = Array.isArray(remoteSummary?.weekly?.studyHours)
+      ? Math.round(remoteSummary.weekly.studyHours.reduce((sum, h) => sum + (Number(h) || 0), 0) * 10) / 10
+      : null;
+    const totalHours = weeklyStudyHours !== null && weeklyStudyHours > 0 ? weeklyStudyHours : fallbackTotalHours;
     document.getElementById('kpiTotalHours').textContent = `${totalHours}h`;
 
     // KPI 3: Unique subjects
@@ -301,18 +321,18 @@
     document.getElementById('kpiOverdueTasks').textContent = overdueTasks.length;
 
     // Render Charts
-    renderStatusDonut(tasks);
-    renderPriorityBar(tasks);
+    renderStatusDonut(tasks, remoteSummary?.byStatus || null);
+    renderPriorityBar(tasks, remoteSummary?.byPriority || null);
     renderSubjectHours(tasks);
 
     // Render Table
     renderStatsTable(tasks);
   }
 
-  function renderStatusDonut(tasks) {
-    const todo = tasks.filter(t => t.status === 'todo').length;
-    const inprogress = tasks.filter(t => t.status === 'inprogress').length;
-    const done = tasks.filter(t => t.status === 'done').length;
+  function renderStatusDonut(tasks, summaryByStatus = null) {
+    const todo = summaryByStatus ? Number(summaryByStatus.todo || 0) : tasks.filter(t => t.status === 'todo').length;
+    const inprogress = summaryByStatus ? Number(summaryByStatus.inprogress || 0) : tasks.filter(t => t.status === 'inprogress').length;
+    const done = summaryByStatus ? Number(summaryByStatus.done || 0) : tasks.filter(t => t.status === 'done').length;
 
     const canvas = document.getElementById('statusDonutChart');
     if (!canvas) return;
@@ -340,11 +360,11 @@
     });
   }
 
-  function renderPriorityBar(tasks) {
-    const urgent = tasks.filter(t => t.priority === 'urgent').length;
-    const high = tasks.filter(t => t.priority === 'high').length;
-    const medium = tasks.filter(t => t.priority === 'medium').length;
-    const low = tasks.filter(t => t.priority === 'low').length;
+  function renderPriorityBar(tasks, summaryByPriority = null) {
+    const urgent = summaryByPriority ? Number(summaryByPriority.urgent || 0) : tasks.filter(t => t.priority === 'urgent').length;
+    const high = summaryByPriority ? Number(summaryByPriority.high || 0) : tasks.filter(t => t.priority === 'high').length;
+    const medium = summaryByPriority ? Number(summaryByPriority.medium || 0) : tasks.filter(t => t.priority === 'medium').length;
+    const low = summaryByPriority ? Number(summaryByPriority.low || 0) : tasks.filter(t => t.priority === 'low').length;
 
     const canvas = document.getElementById('priorityBarChart');
     if (!canvas) return;

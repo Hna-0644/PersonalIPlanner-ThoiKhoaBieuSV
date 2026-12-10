@@ -364,6 +364,13 @@ const ApiService = {
     const res = await this.request('/schedule/events', { silent: options.silent });
     return res && res.data ? res.data : res;
   },
+  async deleteScheduledEvent(id, options = {}) {
+    const res = await this.request(`/schedule/events/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      silent: options.silent
+    });
+    return res && res.data ? res.data : res;
+  },
   async generateAutoSchedule(params, options = {}) {
     const res = await this.request('/schedule/auto-generate', {
       method: 'POST',
